@@ -11,16 +11,21 @@ space for ideas, and can hand any reply straight to the worker session you are l
 The bundle registers a right-Sidebar tab type (`orchestrator`) and renders the whole panel
 through `sidebar.right.pane.tab`. Nothing in the shipped UI is replaced.
 
-### Header
+### Chrome
 
-- The tab title **Orchestrator**.
-- A **Workspace | Idea** switch.
-- A **model picker** listing every provider and model your profile already configures.
+The transcript starts directly under DSH's own right-sidebar tab strip — there is no second
+title bar inside the panel. Everything lives in the composer block at the bottom:
+
+- **Utility bar** (above the composer): the **Workspace | Idea** switch and, in Workspace mode,
+  the **Project & session status** chip on the left; in Idea mode the **Promote** dropdown and a
+  `⋯` overflow menu holding **Compact thread** on the right.
+- **Footer** (below the composer): the active context on the left (`Profilo` in Workspace mode
+  or `Brainstorming` in Idea mode) and, on the right, the **model picker** next to **Send**.
   The choice is stored on the thread, so a workspace thread and an idea thread can run on
   different models.
-- A workspace badge naming the folder the left sidebar currently shows.
-- **Compact thread**: after a confirmation, summarize the thread with the selected model, keep the
-  summary as a collapsible carry-over banner, and reset the transcript.
+- **Compact thread**: from the overflow menu and after a confirmation, summarize the thread with
+  the selected model, keep the summary as a collapsible carry-over banner, and reset the
+  transcript.
 
 ### Workspace mode
 

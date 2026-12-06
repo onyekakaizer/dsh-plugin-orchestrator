@@ -53,6 +53,9 @@ window.__ModuleLoader__.load({
       'error.http': 'The orchestrator service did not answer. Retry after the plugin restarts.',
       'action.stopped': 'stopped',
       'action.regenerate': 'Regenerate',
+      'action.more': 'More actions',
+      'compact.hint': 'Summarize and reset this thread',
+      'footer.idea': 'Brainstorming',
       'action.regenerateBusy': 'Regenerating…',
       'rail.title': 'Ideas',
       'rail.show': 'Show ideas',
@@ -125,6 +128,9 @@ window.__ModuleLoader__.load({
       'error.http': 'Orchestrator 服务没有响应，请稍后重试。',
       'action.stopped': '已停止',
       'action.regenerate': '重新生成',
+      'action.more': '更多操作',
+      'compact.hint': '总结并重置此线程',
+      'footer.idea': '头脑风暴',
       'action.regenerateBusy': '重新生成中…',
       'rail.title': '想法',
       'rail.show': '显示想法',
@@ -183,9 +189,6 @@ window.__ModuleLoader__.load({
     const CSS = `
 .orch-root { display:flex; flex-direction:column; min-height:0; height:100%; color:var(--dsw-alias-label-primary); background:var(--dsw-alias-bg-base); font-size:var(--dsh-content-font-size-secondary, 13px); line-height:1.5; }
 .orch-root * { box-sizing:border-box; }
-.orch-head { flex:0 0 auto; display:flex; flex-direction:column; gap:8px; padding:10px 12px 8px; border-bottom:1px solid var(--dsw-alias-border-l1); }
-.orch-head-row { display:flex; align-items:center; flex-wrap:wrap; row-gap:6px; gap:8px; min-width:0; }
-.orch-title { font-weight:600; font-size:13px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 .orch-seg { display:flex; gap:2px; padding:2px; border-radius:999px; background:var(--dsw-alias-bg-layer-2); border:1px solid var(--dsw-alias-border-l1); flex:0 0 auto; }
 .orch-seg-btn { appearance:none; border:1px solid transparent; background:transparent; color:var(--dsw-alias-label-secondary); font:inherit; font-size:12px; line-height:1; padding:4px 10px; border-radius:999px; cursor:pointer; }
 .orch-seg-btn:hover { background:var(--dsw-alias-interactive-bg-hover); color:var(--dsw-alias-label-primary); }
@@ -195,16 +198,13 @@ window.__ModuleLoader__.load({
 .orch-icon-btn:hover { background:var(--dsw-alias-interactive-bg-hover); color:var(--dsw-alias-label-primary); }
 .orch-icon-btn[data-active="true"] { background:var(--dsw-alias-interactive-bg-active); color:var(--dsw-alias-label-primary); }
 .orch-icon-btn[data-tone="danger"] { color:var(--dsw-alias-state-error-primary); }
-.orch-sub { display:flex; align-items:center; flex-wrap:wrap; row-gap:6px; gap:6px; min-width:0; }
-.orch-badge { display:inline-flex; align-items:center; gap:5px; min-width:0; max-width:100%; padding:2px 8px; border-radius:999px; background:var(--dsw-alias-bg-layer-2); border:1px solid var(--dsw-alias-border-l1); color:var(--dsw-alias-label-secondary); font-size:11px; }
-.orch-badge strong { color:var(--dsw-alias-label-primary); font-weight:500; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .orch-btn { appearance:none; font:inherit; font-size:11px; line-height:1; padding:5px 9px; border-radius:8px; border:1px solid var(--dsw-alias-border-l1); background:var(--dsw-alias-bg-layer-1); color:var(--dsw-alias-label-secondary); cursor:pointer; white-space:nowrap; }
 .orch-btn:hover:not(:disabled) { background:var(--dsw-alias-interactive-bg-hover); color:var(--dsw-alias-label-primary); }
 .orch-btn:disabled { opacity:.55; cursor:default; }
 .orch-btn[data-tone="accent"] { border-color:var(--dsw-alias-brand-primary); color:var(--dsw-alias-brand-primary); background:transparent; }
 .orch-btn[data-tone="accent"]:hover:not(:disabled) { background:var(--dsw-alias-interactive-bg-hover-accent); }
 .orch-btn[data-tone="danger"] { border-color:var(--dsw-alias-state-error-primary); color:var(--dsw-alias-state-error-primary); background:transparent; }
-.orch-select { appearance:none; font:inherit; font-size:12px; padding:5px 22px 5px 8px; border-radius:8px; border:1px solid var(--dsw-alias-border-l1); background:var(--dsw-alias-bg-layer-1); color:var(--dsw-alias-label-primary); min-width:96px; max-width:170px; cursor:pointer; }
+.orch-select { appearance:none; font:inherit; font-size:11px; padding:4px 20px 4px 8px; border-radius:8px; border:1px solid var(--dsw-alias-border-l1); background:var(--dsw-alias-bg-layer-1); color:var(--dsw-alias-label-secondary); min-width:0; max-width:150px; cursor:pointer; }
 .orch-select:disabled { opacity:.6; cursor:default; }
 .orch-select-wrap { position:relative; display:inline-flex; align-items:center; flex:0 0 auto; }
 .orch-select-wrap svg { position:absolute; right:6px; pointer-events:none; color:var(--dsw-alias-menu-icon); }
@@ -281,14 +281,15 @@ body[data-ds-dark-theme] .orch-msg[data-role="assistant"] .orch-bubble { border-
 .orch-summary-head { display:flex; align-items:center; gap:6px; font-size:11px; color:var(--dsw-alias-label-secondary); }
 .orch-summary-body { margin-top:6px; font-size:12px; color:var(--dsw-alias-label-secondary); white-space:pre-wrap; overflow-wrap:anywhere; }
 .orch-empty { display:flex; flex-direction:column; align-items:center; gap:12px; padding:24px 18px; color:var(--dsw-alias-label-tertiary); font-size:12px; text-align:center; }
-.orch-status { flex:0 0 auto; display:flex; flex-direction:column; gap:6px; padding:8px 12px 0; }
+.orch-status { flex:0 0 auto; display:flex; flex-direction:column; gap:6px; }
 .orch-status:empty { display:none; }
 .orch-error { display:flex; align-items:flex-start; gap:8px; padding:7px 10px; border-radius:9px; border:1px solid var(--dsw-alias-state-error-primary); color:var(--dsw-alias-state-error-primary); background:var(--dsw-alias-bg-layer-1); font-size:12px; }
 .orch-error-text { flex:1 1 auto; min-width:0; overflow-wrap:anywhere; }
 .orch-note { padding:6px 10px; border-radius:9px; border:1px solid var(--dsw-alias-border-l1); color:var(--dsw-alias-label-secondary); background:var(--dsw-alias-bg-layer-2); font-size:11px; }
 .orch-confirm { display:flex; flex-wrap:wrap; align-items:center; gap:6px; padding:7px 10px; border-radius:9px; border:1px solid var(--dsw-alias-border-l2); background:var(--dsw-alias-bg-layer-2); font-size:11px; color:var(--dsw-alias-label-secondary); }
 .orch-confirm-text { flex:1 1 140px; min-width:0; }
-.orch-menu { display:flex; flex-direction:column; gap:2px; padding:4px; border-radius:10px; border:1px solid var(--dsw-alias-border-l2); background:var(--dsw-alias-bg-overlay); }
+.orch-menu-anchor { position:relative; display:inline-flex; flex:0 0 auto; }
+.orch-menu { position:absolute; right:0; bottom:calc(100% + 6px); z-index:20; min-width:230px; max-width:min(300px, 90vw); display:flex; flex-direction:column; gap:2px; padding:4px; border-radius:10px; border:1px solid var(--dsw-alias-border-l2); background:var(--dsw-alias-bg-overlay); }
 .orch-menu-row { display:flex; flex-direction:column; align-items:flex-start; gap:2px; text-align:left; width:100%; padding:6px 8px; border-radius:8px; border:1px solid transparent; background:transparent; color:var(--dsw-alias-label-primary); font:inherit; cursor:pointer; }
 .orch-menu-row:hover:not(:disabled) { background:var(--dsw-alias-interactive-bg-hover); }
 .orch-menu-row:disabled { color:var(--dsw-alias-label-tertiary); cursor:default; }
@@ -300,12 +301,19 @@ body[data-ds-dark-theme] .orch-msg[data-role="assistant"] .orch-bubble { border-
 .orch-project input { flex:1 1 120px; min-width:0; font:inherit; font-size:12px; padding:4px 7px; border-radius:6px; border:1px solid var(--dsw-alias-border-l1); background:var(--dsw-alias-bg-layer-1); color:var(--dsw-alias-label-primary); }
 .orch-project input:focus { outline:none; border-color:var(--dsw-alias-brand-primary); }
 .orch-project-target { font-family:var(--dsh-font-family-code, ui-monospace, monospace); font-size:11px; color:var(--dsw-alias-label-secondary); overflow-wrap:anywhere; }
-.orch-quick { flex:0 0 auto; display:flex; align-items:center; gap:6px; padding:0 0 6px; }
 .orch-chip { appearance:none; display:inline-flex; align-items:center; gap:5px; font:inherit; font-size:11px; line-height:1; padding:5px 10px; border-radius:999px; cursor:pointer; border:1px solid var(--dsw-alias-border-l1); background:var(--dsw-alias-bg-layer-2); color:var(--dsw-alias-label-secondary); }
 .orch-chip:hover:not(:disabled) { background:var(--dsw-alias-interactive-bg-hover); border-color:var(--dsw-alias-border-l2); color:var(--dsw-alias-label-primary); }
 .orch-chip:active:not(:disabled) { background:var(--dsw-alias-interactive-bg-active); }
 .orch-chip:disabled { opacity:.55; cursor:default; }
 .orch-composer { flex:0 0 auto; padding:8px 12px 10px; border-top:1px solid var(--dsw-alias-border-l1); display:flex; flex-direction:column; gap:6px; }
+.orch-util { display:flex; align-items:center; flex-wrap:wrap; row-gap:6px; gap:6px; min-width:0; }
+.orch-util-left { display:flex; align-items:center; flex-wrap:wrap; gap:6px; min-width:0; flex:1 1 auto; }
+.orch-util-right { display:flex; align-items:center; gap:4px; flex:0 0 auto; margin-left:auto; }
+.orch-foot { display:flex; align-items:center; gap:8px; min-width:0; }
+.orch-foot-context { display:inline-flex; align-items:center; gap:6px; min-width:0; flex:1 1 auto; font-size:11px; color:var(--dsw-alias-label-tertiary); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.orch-foot-dot { flex:0 0 auto; width:6px; height:6px; border-radius:50%; background:var(--dsw-alias-brand-primary); opacity:.75; }
+.orch-foot-dot[data-mode="idea"] { background:var(--dsw-alias-state-business-primary); }
+.orch-foot-actions { display:flex; align-items:center; gap:6px; flex:0 0 auto; margin-left:auto; }
 .orch-input { width:100%; min-height:58px; max-height:150px; resize:vertical; font:inherit; font-size:13px; line-height:1.5; padding:8px 10px; border-radius:10px; border:1px solid var(--dsw-alias-border-l1); background:var(--dsw-alias-bg-layer-1); color:var(--dsw-alias-label-primary); }
 .orch-input::placeholder { color:var(--dsw-alias-label-tertiary); }
 .orch-input:focus { outline:none; border-color:var(--dsw-alias-brand-primary); }
@@ -593,6 +601,7 @@ body[data-ds-dark-theme] .orch-msg[data-role="assistant"] .orch-bubble { border-
         chevronLeft: 'M10 4L6 8l4 4',
         chevronRight: 'M6 4l4 4-4 4',
         pulse: 'M2.5 8h2l1.5-3.5 2 7 1.5-3.5h4',
+        more: 'M4 8h.01M8 8h.01M12 8h.01',
       }
       return h('svg', { width: 12, height: 12, viewBox: '0 0 16 16', 'aria-hidden': true },
         h('path', {
@@ -693,6 +702,7 @@ body[data-ds-dark-theme] .orch-msg[data-role="assistant"] .orch-bubble { border-
       const [summaryOpen, setSummaryOpen] = useState(false)
       const [railAuto, setRailAuto] = useState(false)
       const [promoteMenu, setPromoteMenu] = useState(false)
+      const [overflowMenu, setOverflowMenu] = useState(false)
       const [projectForm, setProjectForm] = useState(null)
       const [creatingProject, setCreatingProject] = useState(false)
       const abortRef = useRef(null)
@@ -780,6 +790,7 @@ body[data-ds-dark-theme] .orch-msg[data-role="assistant"] .orch-bubble { border-
       useEffect(() => {
         setConfirmCompact(false)
         setPromoteMenu(false)
+        setOverflowMenu(false)
         setProjectForm(null)
       }, [thread?.id, ui.mode])
 
@@ -1227,79 +1238,37 @@ body[data-ds-dark-theme] .orch-msg[data-role="assistant"] .orch-bubble { border-
       const railCollapsed = railAuto || ui.railOpen === false
       const canCreateWorkspace = projectForm !== null && projectForm.name.trim() !== '' && projectForm.parent.trim() !== ''
 
-      const header = h('div', { className: 'orch-head' },
-        h('div', { className: 'orch-head-row' },
-          h(Glyph),
-          h('span', { className: 'orch-title' }, translate('tab.title')),
-          h('div', { className: 'orch-seg', role: 'group', 'aria-label': translate('tab.title') },
-            h('button', {
-              type: 'button',
-              className: 'orch-seg-btn',
-              'data-active': ui.mode === 'workspace' ? 'true' : 'false',
-              'aria-pressed': ui.mode === 'workspace',
-              onClick: () => setPresentation({ mode: 'workspace' }),
-            }, translate('mode.workspace')),
-            h('button', {
-              type: 'button',
-              className: 'orch-seg-btn',
-              'data-active': ui.mode === 'idea' ? 'true' : 'false',
-              'aria-pressed': ui.mode === 'idea',
-              onClick: () => setPresentation({ mode: 'idea' }),
-            }, translate('mode.idea'))),
-          h('span', { className: 'orch-spacer' }),
-          ui.mode === 'idea'
-            ? h('button', {
-              type: 'button',
-              className: 'orch-icon-btn',
-              'data-active': railCollapsed ? 'false' : 'true',
-              disabled: railAuto,
-              title: railAuto
-                ? translate('rail.narrow')
-                : railCollapsed ? translate('rail.show') : translate('rail.hide'),
-              'aria-label': railAuto
-                ? translate('rail.narrow')
-                : railCollapsed ? translate('rail.show') : translate('rail.hide'),
-              'aria-expanded': railCollapsed === false,
-              onClick: () => setPresentation({ railOpen: railCollapsed }),
-            }, h(MiniIcon, { name: 'drawer' }))
-            : null),
-        h('div', { className: 'orch-sub' },
-          h('span', { className: 'orch-badge', title: boot?.workspace?.path ?? '' },
-            h('span', null, `${translate('header.workspaceBadge')}:`),
-            h('strong', null, workspaceName ?? translate('header.noWorkspace'))),
-          h('span', { className: 'orch-spacer' }),
-          h('span', { className: 'orch-select-wrap' },
-            h('select', {
-              className: 'orch-select',
-              value: modelValue,
-              disabled: models.length === 0 || thread === null || busy === 'model',
-              title: translate('header.model'),
-              'aria-label': translate('header.model'),
-              onChange: onModelChange,
-            },
-            hasSelection ? null : h('option', { value: '' },
-              models.length === 0 ? translate('header.noModels') : translate('header.model')),
-            modelOptions),
-            h(Chevron)),
-          h('button', {
-            type: 'button',
-            className: 'orch-btn',
-            disabled: thread === null || busy !== '' || streaming || messages.length === 0,
-            title: translate('action.compact'),
-            onClick: () => setConfirmCompact(true),
-          }, busy === 'compact' ? translate('action.compactBusy') : translate('action.compact')),
-          ui.mode === 'idea'
-            ? h('button', {
-              type: 'button',
-              className: 'orch-btn',
-              'data-tone': 'accent',
-              'aria-haspopup': 'menu',
-              'aria-expanded': promoteMenu,
-              disabled: thread === null || busy !== '' || streaming,
-              title: translate('action.promote'),
-              onClick: () => setPromoteMenu(value => !value),
-            }, busy === 'promote' ? translate('action.promoteBusy') : translate('action.promote'))
-            : null))
+      /** Mode switch, docked in the composer's utility bar. */
+      const modeSwitch = h('div', { className: 'orch-seg', role: 'group', 'aria-label': translate('tab.title') },
+        h('button', {
+          type: 'button',
+          className: 'orch-seg-btn',
+          'data-active': ui.mode === 'workspace' ? 'true' : 'false',
+          'aria-pressed': ui.mode === 'workspace',
+          onClick: () => setPresentation({ mode: 'workspace' }),
+        }, translate('mode.workspace')),
+        h('button', {
+          type: 'button',
+          className: 'orch-seg-btn',
+          'data-active': ui.mode === 'idea' ? 'true' : 'false',
+          'aria-pressed': ui.mode === 'idea',
+          onClick: () => setPresentation({ mode: 'idea' }),
+        }, translate('mode.idea')))
+
+      /** Model picker, docked beside Send in the composer footer. */
+      const modelSelect = h('span', { className: 'orch-select-wrap' },
+        h('select', {
+          className: 'orch-select',
+          value: modelValue,
+          disabled: models.length === 0 || thread === null || busy === 'model',
+          title: translate('header.model'),
+          'aria-label': translate('header.model'),
+          onChange: onModelChange,
+        },
+        hasSelection ? null : h('option', { value: '' },
+          models.length === 0 ? translate('header.noModels') : translate('header.model')),
+        modelOptions),
+        h(Chevron))
 
       const railRow = (entry) => h('div', {
         key: entry.id,
@@ -1392,9 +1361,10 @@ body[data-ds-dark-theme] .orch-msg[data-role="assistant"] .orch-bubble { border-
             h('button', {
               type: 'button',
               className: 'orch-icon-btn',
-              title: translate('rail.show'),
-              'aria-label': translate('rail.show'),
+              title: railAuto ? translate('rail.narrow') : translate('rail.show'),
+              'aria-label': railAuto ? translate('rail.narrow') : translate('rail.show'),
               'aria-expanded': false,
+              disabled: railAuto,
               onClick: () => setPresentation({ railOpen: true }),
             }, h(MiniIcon, { name: 'chevronLeft' }))),
           h('div', { className: 'orch-rail-open' },
@@ -1423,8 +1393,7 @@ body[data-ds-dark-theme] .orch-msg[data-role="assistant"] .orch-bubble { border-
               ? h('div', { className: 'orch-rail-empty' }, translate('rail.empty'))
               : ideaThreads.map(railRow))))
 
-      const promoteMenuView = promoteMenu
-        ? h('div', { className: 'orch-menu', role: 'menu' },
+      const promoteMenuView = h(React.Fragment, null,
           h('button', {
             type: 'button',
             className: 'orch-menu-row',
@@ -1443,7 +1412,6 @@ body[data-ds-dark-theme] .orch-msg[data-role="assistant"] .orch-bubble { border-
           },
           h('strong', null, translate('promote.create')),
           h('span', null, translate('promote.createHint'))))
-        : null
 
       const projectTarget = projectForm === null
         ? ''
@@ -1513,7 +1481,6 @@ body[data-ds-dark-theme] .orch-msg[data-role="assistant"] .orch-bubble { border-
               className: 'orch-btn',
               onClick: onRetry,
             }, translate('error.retry'))),
-        promoteMenuView,
         projectFormView,
         confirmCompact
           ? h('div', { className: 'orch-confirm', role: 'group' },
@@ -1583,32 +1550,83 @@ body[data-ds-dark-theme] .orch-msg[data-role="assistant"] .orch-bubble { border-
           : null)
 
       const quickChip = ui.mode === 'workspace' && thread !== null
-        ? h('div', { className: 'orch-quick' },
-          h('button', {
-            type: 'button',
-            className: 'orch-chip',
-            disabled: canSend === false,
-            title: translate('quick.statusPrompt'),
-            onClick: onQuickStatus,
-          },
-          h(MiniIcon, { name: 'pulse' }),
-          translate('quick.status')))
+        ? h('button', {
+          type: 'button',
+          className: 'orch-chip',
+          disabled: canSend === false,
+          title: translate('quick.statusPrompt'),
+          onClick: onQuickStatus,
+        },
+        h(MiniIcon, { name: 'pulse' }),
+        translate('quick.status'))
         : null
 
-      const composer = h('div', { className: 'orch-composer' },
-        quickChip,
-        h('textarea', {
-          className: 'orch-input',
-          value: draft,
-          placeholder: ui.mode === 'idea' ? translate('placeholder.idea') : translate('placeholder.workspace'),
-          'aria-label': ui.mode === 'idea' ? translate('placeholder.idea') : translate('placeholder.workspace'),
-          disabled: thread === null,
-          onChange: event => setDraft(event.target.value),
-          onKeyDown: onComposerKeyDown,
-        }),
-        h('div', { className: 'orch-composer-row' },
-          h('span', { className: 'orch-hint' },
-            hasSelection === false && models.length > 0 ? translate('header.pickModel') : ''),
+      /** Promote dropdown: trigger in the utility bar, panel above it. */
+      const promoteControl = ui.mode === 'idea'
+        ? h('span', { className: 'orch-menu-anchor' },
+          h('button', {
+            type: 'button',
+            className: 'orch-btn',
+            'data-tone': 'accent',
+            'aria-haspopup': 'menu',
+            'aria-expanded': promoteMenu,
+            disabled: thread === null || busy !== '' || streaming,
+            title: translate('action.promote'),
+            onClick: () => {
+              setOverflowMenu(false)
+              setPromoteMenu(value => !value)
+            },
+          }, busy === 'promote' ? translate('action.promoteBusy') : translate('action.promote')),
+          promoteMenu ? h('div', { className: 'orch-menu', role: 'menu' }, promoteMenuView) : null)
+        : null
+
+      /** Thread actions that should not spend horizontal space. */
+      const overflowControl = h('span', { className: 'orch-menu-anchor' },
+        h('button', {
+          type: 'button',
+          className: 'orch-icon-btn',
+          'aria-haspopup': 'menu',
+          'aria-expanded': overflowMenu,
+          'aria-label': translate('action.more'),
+          title: translate('action.more'),
+          onClick: () => {
+            setPromoteMenu(false)
+            setOverflowMenu(value => !value)
+          },
+        }, h(MiniIcon, { name: 'more' })),
+        overflowMenu
+          ? h('div', { className: 'orch-menu', role: 'menu' },
+            h('button', {
+              type: 'button',
+              role: 'menuitem',
+              className: 'orch-menu-row',
+              disabled: thread === null || busy !== '' || streaming || messages.length === 0,
+              onClick: () => {
+                setOverflowMenu(false)
+                setConfirmCompact(true)
+              },
+            },
+            h('strong', null, translate('action.compact')),
+            h('span', null, translate('compact.hint'))))
+          : null)
+
+      const utilityBar = h('div', { className: 'orch-util' },
+        h('div', { className: 'orch-util-left' }, modeSwitch, quickChip),
+        h('div', { className: 'orch-util-right' }, promoteControl, overflowControl))
+
+      const footerIndicator = ui.mode === 'idea'
+        ? translate('footer.idea')
+        : workspaceName ?? translate('header.noWorkspace')
+
+      const composerFooter = h('div', { className: 'orch-foot' },
+        h('span', { className: 'orch-foot-context', title: boot?.workspace?.path ?? '' },
+          h('span', { className: 'orch-foot-dot', 'data-mode': ui.mode }),
+          footerIndicator),
+        h('div', { className: 'orch-foot-actions' },
+          hasSelection === false && models.length > 0
+            ? h('span', { className: 'orch-hint' }, translate('header.pickModel'))
+            : null,
+          modelSelect,
           streaming
             ? h('button', {
               type: 'button',
@@ -1624,11 +1642,24 @@ body[data-ds-dark-theme] .orch-msg[data-role="assistant"] .orch-bubble { border-
               onClick: onSend,
             }, translate('action.send'))))
 
-      const mainColumn = h('div', { className: 'orch-main' }, status, body, composer)
+      const composer = h('div', { className: 'orch-composer' },
+        status,
+        utilityBar,
+        h('textarea', {
+          className: 'orch-input',
+          value: draft,
+          placeholder: ui.mode === 'idea' ? translate('placeholder.idea') : translate('placeholder.workspace'),
+          'aria-label': ui.mode === 'idea' ? translate('placeholder.idea') : translate('placeholder.workspace'),
+          disabled: thread === null,
+          onChange: event => setDraft(event.target.value),
+          onKeyDown: onComposerKeyDown,
+        }),
+        composerFooter)
+
+      const mainColumn = h('div', { className: 'orch-main' }, body, composer)
 
       return h('div', { className: 'orch-root', ref: rootRef },
         h('style', null, CSS),
-        header,
         ui.mode === 'idea'
           ? h('div', { className: 'orch-split' }, mainColumn, rail)
           : mainColumn)
