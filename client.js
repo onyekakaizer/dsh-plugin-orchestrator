@@ -64,6 +64,8 @@ window.__ModuleLoader__.load({
       'action.send': 'Send',
       'action.stop': 'Stop',
       'action.copy': 'Copy',
+      'action.copyCode': 'Copy code',
+      'action.dispatchHint': 'Sends the drafted prompt block, or the whole reply when there is none',
       'action.copied': 'Copied!',
       'action.dispatch': 'Send to left session',
       'action.dispatchBusy': 'Sending…',
@@ -112,6 +114,8 @@ window.__ModuleLoader__.load({
       'action.send': '发送',
       'action.stop': '停止',
       'action.copy': '复制',
+      'action.copyCode': '复制代码',
+      'action.dispatchHint': '优先发送代码块中的草拟提示词，没有代码块时发送整条回复',
       'action.copied': '已复制！',
       'action.dispatch': '发送到左侧会话',
       'action.dispatchBusy': '发送中…',
@@ -180,9 +184,18 @@ window.__ModuleLoader__.load({
 .orch-msg[data-role="assistant"] .orch-bubble { align-self:flex-start; margin-right:auto; max-width:88%; background:var(--dsw-alias-bg-layer-1); border:1px solid var(--dsw-alias-border-l1); border-bottom-left-radius:5px; }
 body[data-ds-dark-theme] .orch-msg[data-role="assistant"] .orch-bubble { border-color:var(--dsw-alias-border-l2-darkmode-thin); }
 .orch-text { display:block; }
-.orch-bubble pre { margin:8px 0 0; padding:8px 10px; border-radius:8px; max-width:100%; overflow-x:auto; white-space:pre; background:var(--dsw-alias-markdown-code-block); border:1px solid var(--dsw-alias-border-l1); font-family:var(--dsh-font-family-code, ui-monospace, SFMono-Regular, Menlo, monospace); font-size:var(--dsh-code-font-size, 11px); line-height:1.55; }
-.orch-bubble pre:first-child { margin-top:0; }
-.orch-bubble pre code { font:inherit; color:inherit; background:transparent; padding:0; }
+.orch-code { position:relative; margin:8px 0 0; }
+.orch-code:first-child { margin-top:0; }
+.orch-code pre { margin:0; padding:8px 34px 8px 10px; border-radius:8px; max-width:100%; overflow-x:auto; white-space:pre; background:var(--dsw-alias-markdown-code-block); border:1px solid var(--dsw-alias-border-l1); font-family:var(--dsh-font-family-code, ui-monospace, SFMono-Regular, Menlo, monospace); font-size:var(--dsh-code-font-size, 11px); line-height:1.55; }
+.orch-code pre code { font:inherit; color:inherit; background:transparent; padding:0; }
+.orch-code-copy { position:absolute; top:6px; right:6px; width:24px; height:24px; display:inline-flex; align-items:center; justify-content:center; padding:0; border-radius:6px; cursor:pointer; border:1px solid var(--dsw-alias-border-l1); background:var(--dsw-alias-bg-layer-2); color:var(--dsw-alias-label-secondary); opacity:0; transition:opacity .12s ease, background .12s ease, color .12s ease; }
+.orch-code:hover .orch-code-copy, .orch-code:focus-within .orch-code-copy, .orch-code-copy:focus-visible { opacity:1; }
+.orch-code-copy:hover { background:var(--dsw-alias-interactive-bg-hover); color:var(--dsw-alias-label-primary); }
+.orch-code-copy:active { background:var(--dsw-alias-interactive-bg-active); }
+.orch-code-copy:focus-visible { outline:2px solid var(--dsw-alias-brand-primary); outline-offset:1px; }
+.orch-code-copy[data-state="done"] { opacity:1; border-color:var(--dsw-alias-state-success-primary); color:var(--dsw-alias-state-success-primary); }
+@media (hover: none), (pointer: coarse) { .orch-code-copy { opacity:1; } }
+@media (prefers-reduced-motion: reduce) { .orch-code-copy { transition:none; } }
 .orch-bubble[data-streaming="true"]::after { content:''; display:inline-block; width:6px; height:13px; margin-left:2px; vertical-align:-2px; background:var(--dsw-alias-brand-primary); animation:orch-blink 1s steps(2,start) infinite; }
 @keyframes orch-blink { 0%,50% { opacity:1 } 50.01%,100% { opacity:0 } }
 @media (prefers-reduced-motion: reduce) { .orch-bubble[data-streaming="true"]::after { animation:none } }
@@ -439,12 +452,14 @@ body[data-ds-dark-theme] .orch-msg[data-role="assistant"] .orch-bubble { border-
      * Split one message into text and fenced code-block parts.
      *
      * Only fenced blocks are recognised; everything else keeps the bubble's
-     * `pre-wrap` text formatting. A `<pre>` scrolls horizontally on its own, so
-     * a long code line never widens the bubble.
+     * `pre-wrap` text formatting. Each block carries its own copy control, so a
+     * drafted prompt can be copied without the surrounding conversation, while
+     * the message action bar keeps copying the whole reply.
      * @param text - the message body.
+     * @param options - message identity, the copied-block key, the copy handler and copy strings.
      * @returns React children for the bubble.
      */
-    function renderBody(text) {
+    function renderBody(text, options) {
       const children = []
       const pattern = /```([^\n`]*)\n([\s\S]*?)(?:```|$)/g
       let cursor = 0
@@ -455,14 +470,40 @@ body[data-ds-dark-theme] .orch-msg[data-role="assistant"] .orch-bubble { border-
         if (before.trim() !== '') {
           children.push(h('div', { key: `t${index++}`, className: 'orch-text' }, before))
         }
-        children.push(h('pre', { key: `c${index++}`, 'data-language': match[1].trim() || undefined },
-          h('code', null, match[2].replace(/\n$/, ''))))
+        const code = match[2].replace(/\n$/, '')
+        const blockKey = `${options.messageId}#${index}`
+        const copiedBlock = options.copiedKey === blockKey
+        children.push(h('div', { key: `c${index++}`, className: 'orch-code' },
+          h('button', {
+            type: 'button',
+            className: 'orch-code-copy',
+            'data-state': copiedBlock ? 'done' : undefined,
+            title: copiedBlock ? options.translate('action.copied') : options.translate('action.copyCode'),
+            'aria-label': copiedBlock ? options.translate('action.copied') : options.translate('action.copyCode'),
+            onClick: () => options.onCopy(blockKey, code),
+          }, h(MiniIcon, { name: copiedBlock ? 'check' : 'copy' })),
+          h('pre', { 'data-language': match[1].trim() || undefined }, h('code', null, code))))
         cursor = match.index + match[0].length
       }
       const tail = text.slice(cursor)
       if (tail !== '') children.push(h('div', { key: `t${index++}`, className: 'orch-text' }, tail))
       if (children.length === 0) children.push(h('div', { key: 't0', className: 'orch-text' }, text))
       return children
+    }
+
+    /**
+     * The instruction a "Send to left session" action should carry: the last
+     * fenced block when the reply drafted one, otherwise the whole reply.
+     * @param text - assistant message body.
+     * @returns the payload for the worker session.
+     */
+    function draftedPrompt(text) {
+      const pattern = /```[^\n`]*\n([\s\S]*?)(?:```|$)/g
+      let last = ''
+      let match
+      while ((match = pattern.exec(text)) !== null) last = match[1]
+      const trimmed = last.trim()
+      return trimmed === '' ? text.trim() : trimmed
     }
 
     /** A plus, pencil or bin glyph. */
@@ -488,9 +529,17 @@ body[data-ds-dark-theme] .orch-msg[data-role="assistant"] .orch-bubble { border-
      * @param props - the message, host actions and per-row state.
      */
     function MessageRow(props) {
-      const { message, translate, onDispatch, onCopy, dispatching, dispatched, copied, canDispatch } = props
+      const {
+        message, translate, onDispatch, onCopy, onCopyBlock, copiedBlockKey,
+        dispatching, dispatched, copied, canDispatch,
+      } = props
       return h('div', { className: 'orch-msg', 'data-role': message.role },
-        h('div', { className: 'orch-bubble', 'data-streaming': 'false' }, renderBody(message.text)),
+        h('div', { className: 'orch-bubble', 'data-streaming': 'false' }, renderBody(message.text, {
+          messageId: message.id,
+          copiedKey: copiedBlockKey,
+          onCopy: onCopyBlock,
+          translate,
+        })),
         h('div', { className: 'orch-meta' },
           message.role === 'assistant' && message.model
             ? h('span', { className: 'orch-meta-model' }, `${message.provider ?? ''}/${message.model}`)
@@ -514,7 +563,7 @@ body[data-ds-dark-theme] .orch-msg[data-role="assistant"] .orch-bubble { border-
               'data-tone': 'accent',
               'data-state': dispatched ? 'done' : undefined,
               'aria-label': translate('action.dispatch'),
-              title: translate('action.dispatch'),
+              title: translate('action.dispatchHint'),
               disabled: dispatching,
               onClick: () => onDispatch(message.id, message.text),
             },
@@ -546,6 +595,7 @@ body[data-ds-dark-theme] .orch-msg[data-role="assistant"] .orch-bubble { border-
       const [activity, setActivity] = useState('')
       const [confirmCompact, setConfirmCompact] = useState(false)
       const [copiedId, setCopiedId] = useState('')
+      const [copiedBlockKey, setCopiedBlockKey] = useState('')
       const [dispatchingId, setDispatchingId] = useState('')
       const [dispatchedId, setDispatchedId] = useState('')
       const [editingId, setEditingId] = useState('')
@@ -888,15 +938,35 @@ body[data-ds-dark-theme] .orch-msg[data-role="assistant"] .orch-bubble { border-
         }
       }, [busy, sessionId, setPresentation, thread, translate])
 
-      /** Copy one message to the clipboard. */
-      const onCopy = useCallback((messageId, text) => {
+      /** Write text to the clipboard, reporting whether it worked. */
+      const copyText = useCallback(async (text) => {
         const clipboard = globalThis.navigator?.clipboard
-        if (clipboard?.writeText === undefined) return
-        clipboard.writeText(text).then(() => {
-          setCopiedId(messageId)
-          globalThis.setTimeout(() => setCopiedId(''), 1400)
-        }).catch(() => {})
+        if (clipboard?.writeText === undefined) return false
+        try {
+          await clipboard.writeText(text)
+          return true
+        } catch {
+          return false
+        }
       }, [])
+
+      /** Copy the whole assistant reply from the action bar. */
+      const onCopy = useCallback((messageId, text) => {
+        void copyText(text).then((copiedOk) => {
+          if (copiedOk === false) return
+          setCopiedId(messageId)
+          globalThis.setTimeout(() => setCopiedId(current => (current === messageId ? '' : current)), 1400)
+        })
+      }, [copyText])
+
+      /** Copy one fenced block, leaving the message action bar untouched. */
+      const onCopyBlock = useCallback((blockKey, text) => {
+        void copyText(text).then((copiedOk) => {
+          if (copiedOk === false) return
+          setCopiedBlockKey(blockKey)
+          globalThis.setTimeout(() => setCopiedBlockKey(current => (current === blockKey ? '' : current)), 1400)
+        })
+      }, [copyText])
 
       /** Dispatch one orchestrator reply into the on-screen worker session. */
       const onDispatch = useCallback(async (messageId, text) => {
@@ -905,7 +975,9 @@ body[data-ds-dark-theme] .orch-msg[data-role="assistant"] .orch-bubble { border-
         setError('')
         setNote('')
         try {
-          await dispatchToSession(remote, sessionId, text)
+          // A drafted prompt block is the instruction; the prose around it is
+          // commentary for the user and would only dilute the worker prompt.
+          await dispatchToSession(remote, sessionId, draftedPrompt(text))
           setDispatchedId(messageId)
           setNote(translate('note.dispatched'))
           globalThis.setTimeout(() => setDispatchedId(''), 2000)
@@ -1140,10 +1212,12 @@ body[data-ds-dark-theme] .orch-msg[data-role="assistant"] .orch-bubble { border-
               message,
               translate,
               copied: copiedId === message.id,
+              copiedBlockKey,
               canDispatch: ui.mode === 'workspace' && sessionId !== undefined && sessionId !== '',
               dispatching: dispatchingId === message.id,
               dispatched: dispatchedId === message.id,
               onCopy,
+              onCopyBlock,
               onDispatch,
             })),
         live !== '' && liveThreadId === (thread?.id ?? '')

@@ -32,27 +32,34 @@ through `sidebar.right.pane.tab`. Nothing in the shipped UI is replaced.
   asking you to paste results. On every Workspace turn it is offered exactly four tools, all
   fenced to the workspace root:
 
-  | Tool | Source | What it does |
-  | --- | --- | --- |
-  | `read` | shipped `ctx.tools` registry | line-numbered file contents |
-  | `glob` | shipped `ctx.tools` registry | file discovery by path pattern |
-  | `grep` | shipped `ctx.tools` registry | ripgrep content search |
-  | `git` | this plugin | `status`, `diff`, `log`, `show`, `rev-parse`, `ls-files` |
+  | Tool | What it does |
+  | --- | --- |
+  | `read` | UTF-8 file contents, line-numbered, with `offset`/`limit` paging |
+  | `glob` | workspace-relative paths matching `*`, `?`, `**`, `{a,b}` |
+  | `grep` | `path:line: content` matches for a JavaScript regular expression |
+  | `git` | `status`, `diff`, `log`, `show`, `rev-parse`, `ls-files` |
 
-  Every mutating sibling in the same registries (`write`, `edit`, `apply_patch`, `bash`,
-  `pwsh`, `terminal_*`, `str_replace_editor`, `create_worktree`) is left out of the allowlist,
-  so the loop cannot reach it. `git` is spawned without a shell, with prompts and optional
-  locks disabled, and every flag outside a per-command read-only allowlist is refused
-  (`--output`, `-c`, `--upload-pack`, …). Model-supplied paths are resolved, canonicalized, and
-  rejected when they leave the workspace root, so a `../` or symlink escape fails closed.
+  All four are implemented inside `index.js` — no shell, and no use of the Agent-bound tool
+  executor. (`ctx.tools.execute()` needs a model step and failed headlessly with
+  `Cannot read properties of undefined (reading 'replayState')`.) `glob` and `grep` skip
+  `.git`, `node_modules`, `target`, `dist`, and `build`, and read `build` only when the request
+  names it. `read` refuses binary files and reversibly large files. `git` is spawned without a
+  shell, with prompts and optional locks disabled, and every flag outside a per-command read-only
+  allowlist is refused (`--output`, `-c`, `--upload-pack`, …). Model-supplied paths are resolved,
+  canonicalized, and rejected when they leave the workspace root — a `../` or symlink escape
+  fails closed, and directory walks never follow symlinks.
 - The selected model also sees lightweight project context each turn: the workspace name and
   root, the recent sessions in that workspace with their state, and the tail of the active
   session (secondary to the directory itself).
+- **Two levels of copy.** The action bar under a reply copies the whole message — prose and
+  code. Each fenced block also carries its own copy control in its top-right corner, revealed on
+  hover (always visible on touch), which copies only that block.
 - **Send to left session** on every orchestrator reply dispatches it into the active
   left-sidebar session as a queued prompt through the shipped
-  `ctx.remote.session.prompt` Remote. The message appears in that session's transcript.
-  The Orchestrator drafts such an instruction when you want changes executed; it answers
-  directly when you ask about project state.
+  `ctx.remote.session.prompt` Remote. When the reply contains a fenced block — the drafted
+  worker prompt — only that block is sent, so the worker gets a clean instruction; without a
+  block the whole reply is sent. The Orchestrator drafts an instruction when you want changes
+  executed, and answers directly when you ask about project state.
 
 ### Idea mode
 
@@ -100,9 +107,10 @@ any right-Sidebar pane.
 ## Inspection limits
 
 A turn runs at most four model rounds and ten tool calls, and each tool result reaches the
-model truncated to 9,000 characters. Large directories and long histories are summarized by
-the tools themselves before they return. The Orchestrator can read the workspace but cannot
-read outside it, and it never runs a shell.
+model truncated to 9,000 characters. `read` opens files up to 2 MB and returns 2,000 lines by
+default (5,000 at most); `glob` returns 400 paths; `grep` returns 200 matches, scans files up to
+512 KB, and skips binary files. A directory walk visits at most 40,000 entries and 14 levels.
+The Orchestrator can read the workspace but cannot read outside it, and it never runs a shell.
 
 ## Data and model calls
 

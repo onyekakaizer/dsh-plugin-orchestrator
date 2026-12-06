@@ -16,7 +16,7 @@
 import { execFile } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { realpathSync } from 'node:fs'
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
+import { mkdir, readdir, readFile, rename, stat, writeFile } from 'node:fs/promises'
 import { basename, isAbsolute, join, relative, resolve } from 'node:path'
 import { homedir } from 'node:os'
 
@@ -31,16 +31,6 @@ const MAX_MESSAGE_CHARS = 24_000
 /** Defaults merged under the bundle row's `config`. */
 const DEFAULT_CONFIG = { maxTokens: 1600, historyLimit: 30 }
 
-/**
- * The only built-in registry tools the Orchestrator may call.
- *
- * These three are the shipped read-only inspection tools: `read` opens a file,
- * `glob` discovers paths, `grep` searches contents. Every mutating sibling in
- * the same registries (`write`, `edit`, `apply_patch`, `bash`, `pwsh`,
- * `terminal_*`, `str_replace_editor`, `create_worktree`) is deliberately absent
- * from this allowlist, so the loop cannot reach it.
- */
-const INSPECTION_TOOLS = ['read', 'glob', 'grep']
 /** Read-only subcommands of `git` the native inspection tool accepts. */
 const GIT_COMMANDS = ['status', 'diff', 'log', 'show', 'rev-parse', 'ls-files']
 /** Model rounds per turn, including the final answer round. */
@@ -321,7 +311,6 @@ async function streamReply(ctx, log, store, running, config, services, thread, b
   let failure
   try {
     const turn = await runOrchestratorTurn({
-      ctx,
       llm,
       thread,
       selection,
@@ -609,15 +598,98 @@ function requestMessages(thread, limit) {
 
 /* ---------------------------------------------------------- inspection -- */
 
-/** Model-facing descriptions of the three registry tools this loop exposes. */
-const INSPECTION_DESCRIPTIONS = {
-  read: 'Read a UTF-8 text file from the project and return line-numbered content. '
-    + 'Paths are relative to the workspace root; anything outside it is refused.',
-  glob: 'Find files (not directories) whose paths match a glob pattern, including hidden and ignored files. '
-    + 'Paths are relative to the workspace root; a pattern with no "/" matches the basename at any depth.',
-  grep: 'Search project file contents with a ripgrep regular expression. Returns matching lines with line numbers, '
-    + 'grouped by file. Paths are relative to the workspace root.',
-}
+/**
+ * Read-only project inspection.
+ *
+ * These handlers are native to the plugin on purpose. Running the shipped
+ * `read`/`glob`/`grep` tools through `ctx.tools.execute()` without an Agent
+ * assumes a model-step context the headless loop cannot supply, and the live
+ * host rejected it with `Cannot read properties of undefined (reading
+ * 'replayState')`. The native handlers below keep the same contract — the same
+ * workspace scoping, and the same read envelope the model already knows from
+ * its worker sessions — without borrowing an execution path that requires a
+ * running step.
+ *
+ * Every path passes {@link resolveInWorkspace}: resolved against the workspace
+ * root, canonicalized through `realpathSync`, and refused when it leaves the
+ * root. Directories are walked without following symlinks, so a link cannot
+ * widen the fence either. Nothing here writes.
+ */
+
+/** Directories skipped by glob and grep unless the request names them. */
+const IGNORED_DIRECTORIES = new Set(['.git', 'node_modules', 'target', 'dist', 'build'])
+/** Largest file `read` will open. */
+const READ_MAX_FILE_BYTES = 2_000_000
+/** Lines one `read` call returns by default and at most. */
+const READ_DEFAULT_LINES = 2_000
+const READ_MAX_LINES = 5_000
+/** Characters kept per line before a truncation marker. */
+const READ_MAX_LINE_CHARS = 2_000
+/** Paths one `glob` call returns. */
+const GLOB_MAX_RESULTS = 400
+/** Matches one `grep` call returns. */
+const GREP_MAX_MATCHES = 200
+/** Largest file `grep` will scan. */
+const GREP_MAX_FILE_BYTES = 512_000
+/** Lines scanned per file before moving on. */
+const GREP_MAX_LINES_PER_FILE = 4_000
+/** Characters kept per matching line. */
+const GREP_MAX_LINE_CHARS = 300
+/** Filesystem entries one walk may visit. */
+const SCAN_MAX_ENTRIES = 40_000
+/** Directory depth one walk may reach. */
+const SCAN_MAX_DEPTH = 14
+
+/** Model-facing schemas of the read-only inspection toolset. */
+const INSPECTION_TOOL_SCHEMAS = [
+  {
+    name: 'read',
+    description: 'Read a UTF-8 text file from the project and return line-numbered content. '
+      + 'Paths are relative to the workspace root; binary files and anything outside the root are refused. '
+      + 'Use offset and limit to page through a large file.',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['file_path'],
+      properties: {
+        file_path: { type: 'string', description: 'Path to read, relative to the workspace root.' },
+        offset: { type: 'integer', minimum: 1, description: '1-based first line to return. Defaults to 1.' },
+        limit: { type: 'integer', minimum: 1, description: 'Maximum number of lines to return. Defaults to 2000.' },
+      },
+    },
+  },
+  {
+    name: 'glob',
+    description: 'Find files, not directories, whose paths match a glob pattern (*, ?, **, {a,b}). '
+      + 'Returns workspace-relative paths. `.git`, `node_modules`, `target`, `dist`, and `build` are skipped '
+      + 'unless the pattern names them.',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['pattern'],
+      properties: {
+        pattern: { type: 'string', description: 'Glob pattern such as "**/*.ts" or "src/**/*.test.js". A pattern with no "/" matches the basename at any depth.' },
+        path: { type: 'string', description: 'Directory to search in, relative to the workspace root. Defaults to the root.' },
+      },
+    },
+  },
+  {
+    name: 'grep',
+    description: 'Search UTF-8 file contents with a JavaScript regular expression and return '
+      + '`path:line: content` matches. `.git`, `node_modules`, `target`, `dist`, and `build` are skipped '
+      + 'unless the search path names them.',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['pattern'],
+      properties: {
+        pattern: { type: 'string', description: 'Regular expression to search for.' },
+        path: { type: 'string', description: 'File or directory to search, relative to the workspace root. Defaults to the root.' },
+        include: { type: 'string', description: 'One glob filter for which files to search, such as "*.ts". Negation is not supported.' },
+      },
+    },
+  },
+]
 
 /** The native read-only git inspection tool. */
 const GIT_TOOL = {
@@ -660,24 +732,25 @@ const GIT_FLAGS = {
   'ls-files': new Set(['--cached', '--modified', '--deleted', '--others', '--exclude-standard', '--stage', '--']),
 }
 
+/** Compiled segment matchers, keyed by pattern segment. */
+let MATCHER_CACHE
+
 /**
  * Run one orchestrator turn: stream the answer, execute read-only inspection
  * calls the model asks for, and continue until it answers or the round budget
  * ends.
  *
- * Only `INSPECTION_TOOLS` from the registry plus the native `git` tool are ever
- * presented or executed. Tool traffic stays inside this turn: the durable
- * transcript keeps the user message and the final assistant text only, so a
- * later turn never replays a dangling tool call.
- * @param input - thread, selection, workspace, services, config, emit and signal.
+ * Only this plugin's inspection toolset is ever presented or executed. Tool
+ * traffic stays inside the turn: the durable transcript keeps the user message
+ * and the final assistant text only, so a later turn never replays a dangling
+ * tool call.
+ * @param input - llm, thread, selection, workspace, services, config, emit and signal.
  * @returns the combined answer text and any terminal failure.
  */
 async function runOrchestratorTurn(input) {
-  const { ctx, llm, thread, selection, workspace, worker, services, sessionId, config, emit, signal } = input
+  const { llm, thread, selection, workspace, worker, services, sessionId, config, emit, signal } = input
   const root = workspace?.path
-  const inspection = root === undefined
-    ? { specs: [], names: new Set(), root: undefined }
-    : buildInspection(ctx, root)
+  const inspection = root === undefined ? { specs: [], names: new Set(), root: undefined } : buildInspection(root)
   const context = workspace === undefined ? undefined : workspaceContext(services, workspace, sessionId)
   const system = systemPrompt({
     mode: thread.mode,
@@ -747,7 +820,7 @@ async function runOrchestratorTurn(input) {
         outcome = { isError: true, text: 'inspection budget for this turn is used up; answer from what you already observed.' }
       } else {
         toolCalls += 1
-        outcome = await invokeInspection({ ctx, root, call, signal })
+        outcome = await invokeInspection({ root, call, signal })
       }
       emit({
         type: 'tool',
@@ -769,66 +842,345 @@ async function runOrchestratorTurn(input) {
 }
 
 /**
- * Present the read-only inspection tools available in this composition.
- * @param ctx - Host context carrying the tool registry.
+ * Present the native read-only inspection tools.
  * @param root - the workspace root every tool is scoped to.
  * @returns model-facing schemas and the callable name set.
  */
-function buildInspection(ctx, root) {
-  const specs = []
-  const names = new Set()
-  const tools = safeCall(() => ctx.get('tools'))
-  for (const name of INSPECTION_TOOLS) {
-    const definition = safeCall(() => tools?.get(name))
-    if (definition === undefined || definition === null) continue
-    specs.push({
-      name,
-      description: INSPECTION_DESCRIPTIONS[name] ?? definition.description ?? name,
-      parameters: definition.parameters ?? { type: 'object', properties: {}, additionalProperties: false },
-    })
-    names.add(name)
-  }
-  specs.push(GIT_TOOL)
-  names.add('git')
-  return { specs, names, root }
+function buildInspection(root) {
+  const specs = [...INSPECTION_TOOL_SCHEMAS, GIT_TOOL]
+  return { specs, names: new Set(specs.map(spec => spec.name)), root }
 }
 
 /**
  * Execute one model-requested inspection call.
- * @param input - Host context, workspace root, the call, and cancellation.
+ * @param input - workspace root, the call, and cancellation.
  * @returns rendered model-facing text and its failure state.
  */
 async function invokeInspection(input) {
-  const { ctx, root, call, signal } = input
+  const { root, call, signal } = input
+  const args = parseToolArguments(call.arguments)
   try {
-    if (call.name === 'git') return await runGitInspection(root, call.arguments, signal)
-    const tools = safeCall(() => ctx.get('tools'))
-    const definition = safeCall(() => tools?.get(call.name))
-    if (definition === undefined || definition === null) return { isError: true, text: `unknown tool "${call.name}"` }
-    const args = scopeToolArguments(call.name, parseToolArguments(call.arguments), root)
-    const target = relative(safeRealpath(root), call.name === 'read' ? args.file_path : args.path)
-    const batch = await tools.execute({
-      calls: [{ type: 'tool-call', id: call.id, name: call.name, arguments: JSON.stringify(args) }],
-      signal,
-    })
-    const result = batch?.results?.[0]?.result
-    if (result === undefined) return { isError: true, text: `the ${call.name} tool returned no result` }
-    const blocks = Array.isArray(result.content) ? result.content : []
-    const rendered = blocks
-      .filter(block => block?.type === 'text' && typeof block.text === 'string')
-      .map(block => block.text)
-      .join('\n')
-      .trim()
-    const text = rendered === ''
-      ? (result.isError === true ? 'the tool failed without a message' : '(no output)')
-      : rendered
-    return {
-      isError: result.isError === true,
-      text,
-      label: `${call.name} ${target === '' ? '.' : target}`,
+    if (signal?.aborted) return { isError: true, text: 'inspection cancelled', label: call.name }
+    switch (call.name) {
+      case 'read': return await readInspection(root, args)
+      case 'glob': return await globInspection(root, args, signal)
+      case 'grep': return await grepInspection(root, args, signal)
+      case 'git': return await runGitInspection(root, call.arguments, signal)
+      default: return { isError: true, text: `unknown tool "${call.name}"`, label: call.name }
     }
   } catch (error) {
     return { isError: true, text: messageOf(error), label: call.name }
+  }
+}
+
+/**
+ * Read one UTF-8 file with the line-numbered envelope the shipped read tool uses.
+ * @param root - workspace root.
+ * @param args - `file_path`, optional `offset` and `limit`.
+ * @returns the rendered file window.
+ */
+async function readInspection(root, args) {
+  const requested = typeof args.file_path === 'string' ? args.file_path.trim() : ''
+  if (requested === '') return { isError: true, text: 'read needs a file_path', label: 'read' }
+  const absolute = resolveInWorkspace(root, requested)
+  const relativePath = workspaceRelative(root, absolute)
+  const label = `read ${relativePath}`
+  const info = await statSafe(absolute)
+  if (info === undefined) return { isError: true, text: `cannot read "${relativePath}": not found`, label }
+  if (info.isFile() === false) return { isError: true, text: `cannot read "${relativePath}": not a regular file`, label }
+  if (info.size > READ_MAX_FILE_BYTES) {
+    return {
+      isError: true,
+      text: `"${relativePath}" is ${info.size} bytes, over the ${READ_MAX_FILE_BYTES}-byte read limit; search it with grep instead`,
+      label,
+    }
+  }
+  const buffer = await readFile(absolute)
+  if (looksBinary(buffer)) return { isError: true, text: `cannot read "${relativePath}": binary file`, label }
+  const lines = buffer.toString('utf8').split(/\r?\n/)
+  if (lines.length > 1 && lines[lines.length - 1] === '') lines.pop()
+  const total = lines.length
+  const offset = clampInteger(args.offset, 1, Math.max(1, total), 1)
+  const limit = clampInteger(args.limit, 1, READ_MAX_LINES, READ_DEFAULT_LINES)
+  const end = Math.min(total, offset + limit - 1)
+  const body = lines
+    .slice(offset - 1, end)
+    .map((line, index) => `${offset + index}: ${truncateLine(line, READ_MAX_LINE_CHARS)}`)
+    .join('\n')
+  const footer = end < total
+    ? `(Showing lines ${offset}-${end} of ${total}. Use offset=${end + 1} to continue.)`
+    : `(End of file - total ${total} lines)`
+  return {
+    isError: false,
+    label,
+    text: `<path>${relativePath}</path>\n<type>file</type>\n<content>\n${body === '' ? footer : `${body}\n\n${footer}`}\n</content>`,
+  }
+}
+
+/**
+ * List workspace files matching a glob pattern.
+ * @param root - workspace root.
+ * @param args - `pattern` and optional `path`.
+ * @param signal - cancellation.
+ * @returns workspace-relative paths.
+ */
+async function globInspection(root, args, signal) {
+  const rawPattern = typeof args.pattern === 'string' ? args.pattern.trim().replace(/\\/g, '/') : ''
+  if (rawPattern === '') return { isError: true, text: 'glob needs a pattern', label: 'glob' }
+  if (rawPattern.length > 300) return { isError: true, text: 'glob pattern is too long', label: 'glob' }
+  if (isAbsolute(rawPattern) || rawPattern.split('/').includes('..')) {
+    return { isError: true, text: 'glob patterns are relative to the workspace root', label: 'glob' }
+  }
+  const hasSlash = rawPattern.includes('/')
+  const patterns = expandBraces(rawPattern).map(part => part.split('/'))
+  // Brace alternatives can name an ignored directory too ({src,dist}/**), so the
+  // allow-list is computed after expansion.
+  const allowIgnored = new Set(
+    expandBraces(rawPattern)
+      .flatMap(alternative => alternative.split('/'))
+      .filter(segment => IGNORED_DIRECTORIES.has(segment)),
+  )
+  const base = typeof args.path === 'string' && args.path.trim() !== ''
+    ? resolveInWorkspace(root, args.path.trim())
+    : safeRealpath(root)
+  const matches = (relativePath) => {
+    const segments = relativePath.split('/')
+    if (hasSlash) return patterns.some(parts => matchSegments(parts, segments))
+    const baseName = segments[segments.length - 1] ?? ''
+    return patterns.some(parts => parts.length === 1 && matchSegment(parts[0], baseName))
+  }
+  const found = []
+  const scan = await walkProjectFiles(root, base, {
+    allowIgnored,
+    signal,
+    onFile(relativePath) {
+      if (matches(relativePath) === false) return true
+      found.push(relativePath)
+      return found.length < GLOB_MAX_RESULTS
+    },
+  })
+  const label = `glob ${rawPattern}`
+  if (found.length === 0) {
+    return { isError: false, label, text: `No files matched "${rawPattern}" under the workspace root.` }
+  }
+  const footer = scan.truncated || found.length >= GLOB_MAX_RESULTS
+    ? `(Showing the first ${found.length} paths; narrow the pattern to see more.)`
+    : `(${found.length} ${found.length === 1 ? 'path' : 'paths'})`
+  return { isError: false, label, text: `${found.join('\n')}\n\n${footer}` }
+}
+
+/**
+ * Search workspace file contents with a regular expression.
+ * @param root - workspace root.
+ * @param args - `pattern`, optional `path` and `include`.
+ * @param signal - cancellation.
+ * @returns `path:line: content` matches.
+ */
+async function grepInspection(root, args, signal) {
+  const rawPattern = typeof args.pattern === 'string' ? args.pattern : ''
+  if (rawPattern === '') return { isError: true, text: 'grep needs a pattern', label: 'grep' }
+  if (rawPattern.length > 500) return { isError: true, text: 'grep pattern is too long', label: 'grep' }
+  let regex
+  try {
+    regex = new RegExp(rawPattern)
+  } catch (error) {
+    return { isError: true, text: `invalid regular expression: ${messageOf(error)}`, label: 'grep' }
+  }
+  const includePattern = typeof args.include === 'string' && args.include.trim() !== ''
+    ? args.include.trim().replace(/\\/g, '/')
+    : undefined
+  const includeMatcher = includePattern === undefined ? undefined : includeFilter(includePattern)
+  const base = typeof args.path === 'string' && args.path.trim() !== ''
+    ? resolveInWorkspace(root, args.path.trim())
+    : safeRealpath(root)
+  const rootReal = safeRealpath(root)
+  const allowIgnored = new Set(
+    (base === rootReal ? '' : workspaceRelative(root, base))
+      .split('/')
+      .filter(segment => IGNORED_DIRECTORIES.has(segment)),
+  )
+  const matches = []
+  let scannedFiles = 0
+  let skippedFiles = 0
+  const scan = await walkProjectFiles(root, base, {
+    allowIgnored,
+    signal,
+    async onFile(relativePath, absolute) {
+      if (includeMatcher !== undefined && includeMatcher(relativePath) === false) return true
+      const info = await statSafe(absolute)
+      if (info === undefined || info.isFile() === false) return true
+      if (info.size > GREP_MAX_FILE_BYTES) {
+        skippedFiles += 1
+        return true
+      }
+      let buffer
+      try {
+        buffer = await readFile(absolute)
+      } catch {
+        return true
+      }
+      if (looksBinary(buffer)) {
+        skippedFiles += 1
+        return true
+      }
+      scannedFiles += 1
+      const lines = buffer.toString('utf8').split(/\r?\n/)
+      for (let index = 0; index < lines.length && index < GREP_MAX_LINES_PER_FILE; index += 1) {
+        if (regex.test(lines[index]) === false) continue
+        matches.push(`${relativePath}:${index + 1}: ${truncateLine(lines[index], GREP_MAX_LINE_CHARS)}`)
+        if (matches.length >= GREP_MAX_MATCHES) return false
+      }
+      return true
+    },
+  })
+  const label = `grep ${rawPattern}`
+  if (matches.length === 0) {
+    return {
+      isError: false,
+      label,
+      text: `No matches for "${rawPattern}" in ${scannedFiles} searched ${scannedFiles === 1 ? 'file' : 'files'}.`,
+    }
+  }
+  const notes = []
+  if (scan.truncated) notes.push('search stopped early')
+  if (skippedFiles > 0) notes.push(`${skippedFiles} binary or oversized ${skippedFiles === 1 ? 'file' : 'files'} skipped`)
+  const suffix = notes.length === 0 ? '' : `; ${notes.join('; ')}`
+  const footer = `(${matches.length}${matches.length >= GREP_MAX_MATCHES ? '+' : ''} ${matches.length === 1 ? 'match' : 'matches'}${suffix})`
+  return { isError: false, label, text: `${matches.join('\n')}\n\n${footer}` }
+}
+
+/**
+ * Walk workspace files without following symlinks.
+ *
+ * Symlinked entries are skipped outright, so a link inside the workspace cannot
+ * lead the walk outside it or into a cycle.
+ * @param root - workspace root that reported paths are relative to.
+ * @param base - file or directory to start from, already resolved and contained.
+ * @param options - ignore policy, cancellation, and the per-file visitor.
+ * @returns whether the walk was cut short and how many entries it visited.
+ */
+async function walkProjectFiles(root, base, options) {
+  const rootReal = safeRealpath(root)
+  const baseReal = safeRealpath(base)
+  const baseInfo = await statSafe(baseReal)
+  if (baseInfo === undefined) throw new Error(`cannot read "${workspaceRelative(root, baseReal)}": not found`)
+  if (baseInfo.isFile()) {
+    const keepGoing = await options.onFile(workspaceRelative(root, baseReal), baseReal)
+    return { truncated: keepGoing === false, visited: 1 }
+  }
+  if (baseInfo.isDirectory() === false) throw new Error('the inspection path is neither a file nor a directory')
+  const stack = [{ directory: baseReal, depth: 0 }]
+  let visited = 0
+  while (stack.length > 0) {
+    if (options.signal?.aborted) throw new Error('inspection cancelled')
+    const { directory, depth } = stack.pop()
+    if (depth > SCAN_MAX_DEPTH) continue
+    let entries
+    try {
+      entries = await readdir(directory, { withFileTypes: true })
+    } catch {
+      continue
+    }
+    entries.sort((left, right) => left.name.localeCompare(right.name))
+    for (const entry of entries) {
+      visited += 1
+      if (visited > SCAN_MAX_ENTRIES) return { truncated: true, visited }
+      const absolute = join(directory, entry.name)
+      const relativePath = workspaceRelative(rootReal, absolute)
+      if (relativePath.startsWith('..')) continue
+      if (entry.isDirectory()) {
+        if (IGNORED_DIRECTORIES.has(entry.name) && options.allowIgnored?.has(entry.name) !== true) continue
+        stack.push({ directory: absolute, depth: depth + 1 })
+        continue
+      }
+      // `isFile()` is false for symlinks and special files; both are skipped.
+      if (entry.isFile() === false) continue
+      const keepGoing = await options.onFile(relativePath, absolute)
+      if (keepGoing === false) return { truncated: true, visited }
+    }
+  }
+  return { truncated: false, visited }
+}
+
+/**
+ * Expand `{a,b}` alternatives, bounded so a pattern cannot fan out without limit.
+ * @param pattern - pattern fragment.
+ * @returns every alternative.
+ */
+function expandBraces(pattern) {
+  const match = /\{([^{}]*)\}/.exec(pattern)
+  if (match === null) return [pattern]
+  const options = match[1].split(',')
+  const expanded = []
+  for (const option of options) {
+    expanded.push(...expandBraces(pattern.slice(0, match.index) + option + pattern.slice(match.index + match[0].length)))
+    if (expanded.length >= 32) break
+  }
+  return expanded.slice(0, 32)
+}
+
+/**
+ * Match one path against one expanded pattern.
+ * @param patternParts - pattern segments.
+ * @param pathParts - path segments.
+ * @returns whether the whole path matches.
+ */
+function matchSegments(patternParts, pathParts) {
+  const memo = new Map()
+  const visit = (patternIndex, pathIndex) => {
+    const key = patternIndex * 1_000 + pathIndex
+    const cached = memo.get(key)
+    if (cached !== undefined) return cached
+    let result
+    if (patternIndex === patternParts.length) {
+      result = pathIndex === pathParts.length
+    } else if (patternParts[patternIndex] === '**') {
+      result = visit(patternIndex + 1, pathIndex)
+        || (pathIndex < pathParts.length && visit(patternIndex, pathIndex + 1))
+    } else {
+      result = pathIndex < pathParts.length
+        && matchSegment(patternParts[patternIndex], pathParts[pathIndex])
+        && visit(patternIndex + 1, pathIndex + 1)
+    }
+    memo.set(key, result)
+    return result
+  }
+  return visit(0, 0)
+}
+
+/**
+ * Match one path segment against one pattern segment.
+ * @param pattern - segment pattern with `*` and `?`.
+ * @param value - path segment.
+ * @returns whether the segment matches.
+ */
+function matchSegment(pattern, value) {
+  MATCHER_CACHE ??= new Map()
+  let matcher = MATCHER_CACHE.get(pattern)
+  if (matcher === undefined) {
+    const source = pattern
+      .replace(/[.+^$()|[\]{}]/g, '\\$&')
+      .replace(/\*/g, '[^/]*')
+      .replace(/\?/g, '[^/]')
+    matcher = new RegExp(`^${source}$`)
+    MATCHER_CACHE.set(pattern, matcher)
+  }
+  return matcher.test(value)
+}
+
+/**
+ * Build the file filter one `include` glob describes.
+ * @param pattern - include pattern, with or without a slash.
+ * @returns a predicate over workspace-relative paths.
+ */
+function includeFilter(pattern) {
+  const hasSlash = pattern.includes('/')
+  const patterns = expandBraces(pattern).map(part => part.split('/'))
+  return (relativePath) => {
+    const segments = relativePath.split('/')
+    if (hasSlash) return patterns.some(parts => matchSegments(parts, segments))
+    const baseName = segments[segments.length - 1] ?? ''
+    return patterns.some(parts => parts.length === 1 && matchSegment(parts[0], baseName))
   }
 }
 
@@ -841,23 +1193,6 @@ function parseToolArguments(raw) {
   if (typeof raw !== 'string' || raw.trim() === '') return {}
   const parsed = JSON.parse(raw)
   return isRecord(parsed) ? parsed : {}
-}
-
-/**
- * Rewrite model paths so the registry tools run inside the workspace root.
- * @param name - tool name.
- * @param args - parsed arguments.
- * @param root - workspace root.
- * @returns arguments carrying absolute, contained paths.
- */
-function scopeToolArguments(name, args, root) {
-  if (name === 'read') {
-    const requested = typeof args.file_path === 'string' ? args.file_path.trim() : ''
-    if (requested === '') throw new Error('read needs a file_path')
-    return { ...args, file_path: resolveInWorkspace(root, requested) }
-  }
-  const target = typeof args.path === 'string' && args.path.trim() !== '' ? args.path.trim() : '.'
-  return { ...args, path: resolveInWorkspace(root, target) }
 }
 
 /**
@@ -905,6 +1240,66 @@ function assertInsideWorkspace(root, absolute) {
   if (isAbsolute(relation) || relation.split(/[\\/]/)[0] === '..') {
     throw new Error(`"${absolute}" is outside the workspace root`)
   }
+}
+
+/**
+ * Render a path relative to the workspace root with POSIX separators.
+ * @param root - workspace root.
+ * @param absolute - contained path.
+ * @returns the relative path, or `.` for the root itself.
+ */
+function workspaceRelative(root, absolute) {
+  const relation = relative(safeRealpath(root), absolute)
+  if (relation === '') return '.'
+  return relation.split(/[\\/]/).join('/')
+}
+
+/**
+ * Stat a path, reporting absence as `undefined` and other failures as throws.
+ * @param target - path to inspect.
+ * @returns the stat result, or undefined.
+ */
+async function statSafe(target) {
+  try {
+    return await stat(target)
+  } catch (error) {
+    if (error?.code === 'ENOENT' || error?.code === 'ENOTDIR') return undefined
+    throw error
+  }
+}
+
+/**
+ * Whether a buffer looks binary: a NUL byte in its first 8 KiB.
+ * @param buffer - file bytes.
+ * @returns whether the file should be treated as binary.
+ */
+function looksBinary(buffer) {
+  const window = buffer.subarray(0, Math.min(buffer.length, 8_192))
+  return window.includes(0)
+}
+
+/**
+ * Clamp one optional integer argument.
+ * @param value - candidate value.
+ * @param min - smallest accepted value.
+ * @param max - largest accepted value.
+ * @param fallback - value used when the candidate is absent or not finite.
+ * @returns the clamped integer.
+ */
+function clampInteger(value, min, max, fallback) {
+  if (typeof value !== 'number' || Number.isFinite(value) === false) return fallback
+  return Math.min(max, Math.max(min, Math.trunc(value)))
+}
+
+/**
+ * Bound one line and mark the truncation.
+ * @param line - raw line.
+ * @param limit - maximum characters.
+ * @returns the line, marked when cut.
+ */
+function truncateLine(line, limit) {
+  const text = typeof line === 'string' ? line : String(line)
+  return text.length <= limit ? text : `${text.slice(0, limit)}… (line truncated)`
 }
 
 /**
