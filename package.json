@@ -1,0 +1,55 @@
+{
+  "name": "dsh-plugin-orchestrator",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Persistent Orchestrator AI chat panel for the DSH right sidebar: one thread per workspace, idea-mode brainstorming threads, and one-click handoff into the active left-sidebar session.",
+  "type": "module",
+  "license": "MIT",
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "orchestrator",
+    "sidebar",
+    "project-manager"
+  ],
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "bin": {
+    "dsh-plugin": "./scripts/cli.mjs"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "docs",
+    "icon.svg",
+    "scripts",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "check": "node scripts/cli.mjs verify",
+    "verify": "node scripts/cli.mjs verify",
+    "test": "node scripts/cli.mjs verify"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-sidebar-right"
+      ]
+    }
+  }
+}

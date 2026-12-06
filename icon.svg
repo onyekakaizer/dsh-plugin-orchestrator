@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="36" height="36" viewBox="0 0 36 36" role="img" aria-label="Orchestrator">
+  <g fill="none" stroke="#3d6ff2" stroke-width="2" stroke-linecap="round">
+    <path d="M18 13.5V9.5"/>
+    <path d="M13.4 20.4 8.8 25"/>
+    <path d="M22.6 20.4 27.2 25"/>
+  </g>
+  <circle cx="18" cy="7.6" r="2.6" fill="#3d6ff2"/>
+  <circle cx="7.4" cy="26.4" r="2.6" fill="#3d6ff2" opacity="0.72"/>
+  <circle cx="28.6" cy="26.4" r="2.6" fill="#3d6ff2" opacity="0.72"/>
+  <circle cx="18" cy="18" r="5.4" fill="#3d6ff2"/>
+  <circle cx="18" cy="18" r="2.1" fill="#ffffff"/>
+</svg>

@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="640" height="300" viewBox="0 0 640 300" role="img" aria-label="Orchestrator panel in the right sidebar">
+  <rect width="640" height="300" rx="20" fill="#eef1f6"/>
+
+  <!-- conversation column on the left -->
+  <rect x="40" y="40" width="300" height="12" rx="6" fill="#d7dee8"/>
+  <rect x="40" y="64" width="212" height="8" rx="4" fill="#dfe5ee"/>
+  <rect x="40" y="96" width="300" height="34" rx="12" fill="#ffffff" stroke="#c7d1de" stroke-width="2"/>
+  <rect x="56" y="108" width="196" height="8" rx="4" fill="#dfe5ee"/>
+  <rect x="40" y="146" width="300" height="48" rx="14" fill="#ffffff" stroke="#c7d1de" stroke-width="2"/>
+  <rect x="56" y="160" width="240" height="8" rx="4" fill="#d7dee8"/>
+  <rect x="56" y="176" width="168" height="8" rx="4" fill="#e3e8f0"/>
+  <rect x="40" y="236" width="300" height="30" rx="14" fill="#ffffff" stroke="#c7d1de" stroke-width="2"/>
+
+  <!-- handoff arrow from the panel toward the worker session -->
+  <path d="M392 168h-32m0 0 9-9m-9 9 9 9" fill="none" stroke="#3d6ff2" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+
+  <!-- right sidebar panel -->
+  <rect x="404" y="24" width="212" height="252" rx="16" fill="#ffffff" stroke="#c7d1de" stroke-width="2"/>
+
+  <!-- header row: title, mode pill, model chip -->
+  <rect x="418" y="38" width="54" height="9" rx="4.5" fill="#33415c"/>
+  <rect x="482" y="32" width="56" height="22" rx="11" fill="#e7edf8"/>
+  <rect x="486" y="38" width="24" height="10" rx="5" fill="#3d6ff2"/>
+  <rect x="516" y="38" width="18" height="10" rx="5" fill="#b9c6da"/>
+  <rect x="546" y="34" width="56" height="18" rx="9" fill="#f1f4f9" stroke="#d3dbe7" stroke-width="1.5"/>
+  <rect x="554" y="39" width="30" height="8" rx="4" fill="#8d9bb2"/>
+
+  <!-- workspace badge and compact action -->
+  <rect x="418" y="64" width="92" height="16" rx="8" fill="#eef2fa"/>
+  <rect x="426" y="69" width="64" height="6" rx="3" fill="#7f8ea8"/>
+  <rect x="572" y="64" width="30" height="16" rx="8" fill="#f1f4f9" stroke="#d3dbe7" stroke-width="1.5"/>
+
+  <!-- thread bubbles -->
+  <rect x="418" y="92" width="168" height="30" rx="10" fill="#f3f5fa"/>
+  <rect x="428" y="102" width="120" height="6" rx="3" fill="#aab7cb"/>
+  <rect x="428" y="112" width="86" height="6" rx="3" fill="#c3cddd"/>
+
+  <rect x="444" y="130" width="142" height="42" rx="10" fill="#e8effe"/>
+  <rect x="454" y="140" width="118" height="6" rx="3" fill="#5b76a8"/>
+  <rect x="454" y="150" width="94" height="6" rx="3" fill="#7c93bd"/>
+  <rect x="454" y="160" width="56" height="6" rx="3" fill="#a2b3d2"/>
+
+  <rect x="418" y="182" width="150" height="26" rx="10" fill="#f3f5fa"/>
+  <rect x="428" y="191" width="104" height="6" rx="3" fill="#aab7cb"/>
+
+  <!-- handoff action on the latest reply -->
+  <rect x="500" y="212" width="86" height="22" rx="11" fill="#ffffff" stroke="#3d6ff2" stroke-width="2"/>
+  <path d="M512 223h22m0 0-7-6m7 6-7 6" fill="none" stroke="#3d6ff2" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+
+  <!-- composer -->
+  <rect x="418" y="242" width="184" height="22" rx="11" fill="#f7f9fc" stroke="#d3dbe7" stroke-width="1.5"/>
+  <rect x="428" y="250" width="92" height="6" rx="3" fill="#c3cddd"/>
+  <circle cx="590" cy="253" r="8" fill="#3d6ff2"/>
+</svg>

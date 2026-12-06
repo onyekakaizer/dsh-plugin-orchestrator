@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Orchestrator",
+    "description": "Adds an Orchestrator AI chat panel to the right sidebar. Workspace mode keeps one continuous thread per project, follows the workspace you open in the left sidebar, and offers Send to left session so an orchestrator reply lands in the active worker session. Idea mode adds multi-thread brainstorming with a collapsible drawer and Promote to workspace. The panel sends the conversation it shows to the model you pick in its header, using your configured providers, and stores threads under ~/.dsh/orchestrator. Turn the plugin off to remove the tab and stop all model requests.",
+    "detail": "docs/DETAIL.md"
+  }
+}

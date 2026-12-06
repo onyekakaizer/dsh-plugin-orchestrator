@@ -1,0 +1,147 @@
+# Orchestrator for DeepSeek Harness
+
+A persistent AI orchestrator in the **right sidebar** of the DeepSeek Harness web GUI.
+It keeps one project-management thread per workspace, adds a separate brainstorming
+space for ideas, and can hand any reply straight to the worker session you are looking at.
+
+![The Orchestrator tab in the right sidebar](docs/preview.svg)
+
+## What it adds
+
+The bundle registers a right-Sidebar tab type (`orchestrator`) and renders the whole panel
+through `sidebar.right.pane.tab`. Nothing in the shipped UI is replaced.
+
+### Header
+
+- The tab title **Orchestrator**.
+- A **Workspace | Idea** switch.
+- A **model picker** listing every provider and model your profile already configures.
+  The choice is stored on the thread, so a workspace thread and an idea thread can run on
+  different models.
+- A workspace badge naming the folder the left sidebar currently shows.
+- **Compact thread**: after a confirmation, summarize the thread with the selected model, keep the
+  summary as a collapsible carry-over banner, and reset the transcript.
+
+### Workspace mode
+
+- One continuous thread per workspace folder. There is no conversation list: the panel always
+  shows the thread bound to the workspace you opened in the left sidebar.
+- The thread is keyed by the workspace path, not by a session, so creating, switching, or
+  deleting worker sessions inside that workspace never interrupts it.
+- The selected model sees the workspace path and a short summary of the worker session that is
+  on screen.
+- **Send to left session** on every orchestrator reply dispatches it into the active
+  left-sidebar session as a queued prompt through the shipped
+  `ctx.remote.session.prompt` Remote. The message appears in that session's transcript.
+
+### Idea mode
+
+- Multi-thread brainstorming that is not tied to any workspace, so an idea can start before a
+  project folder exists.
+- A collapsible thread drawer inside the panel, with **New idea**, rename, and delete. The
+  drawer's collapsed state is remembered in `localStorage`.
+- **Promote to workspace**: summarize the idea into a project brief and inject it into the
+  workspace thread, switching the panel to Workspace mode.
+
+## Install
+
+From a checkout of this repository:
+
+```sh
+dsh plugin add /absolute/path/to/dsh-plugin-orchestrator
+```
+
+From GitHub:
+
+```sh
+dsh plugin add github:<user>/dsh-plugin-orchestrator
+```
+
+Inside a running DSH session the same thing is available to the agent as
+`plugin_manager` with `action: "install_bundle"` and the package directory as `target`.
+Installation adds the bundle to the profile, inserts its Host row, and selects it. The tab
+appears after the runtime picks the bundle up (immediately when HMR is enabled, otherwise after
+the next start).
+
+The plugin becomes **Plugins → Orchestrator** in the left sidebar's Plugins page. Open the
+right sidebar and pick **Orchestrator** from the guide's tool list, or run the tab type from
+any right-Sidebar pane.
+
+## Where it appears
+
+| Piece | Where |
+| --- | --- |
+| Tab type | `ctx.sidebarRightTabs` under the id `dsh-plugin-orchestrator`, kind `orchestrator` |
+| Tab body | slot `sidebar.right.pane.tab`, keyed by that id |
+| Tab chip | slot `sidebar.right.pane.tab.title`, same key |
+| Guide entry | the right-Sidebar guide, order 30 |
+| Host HTTP route | `POST /orchestrator` on the local listener |
+
+## Data and model calls
+
+- Threads live in `<DSH_HOME>/orchestrator/threads.v1.json` (`DSH_HOME` defaults to `~/.dsh`).
+  Writes are atomic and serialized.
+- The panel's header state lives in `localStorage` under `dsh.orchestrator.ui.v1`.
+- Every request goes through the profile's `ctx.llm` service with the provider and model you
+  picked; the plugin never talks to a provider directly and never stores credentials.
+- Only the transcript of the thread you are viewing is sent, capped by
+  `config.historyLimit` messages, plus the system prompt described above.
+- The Host route is registered on the local DSH listener. It is not exposed through a remote
+  authority, and the bundle enables none.
+
+Turning the plugin off removes the tab type, the guide entry and the Host row; stored threads
+stay on disk.
+
+## Configuration
+
+The bundle row in `cordis.patch.yml` accepts:
+
+```yaml
+- id: orchestrator
+  name: dsh-plugin-orchestrator
+  config:
+    maxTokens: 1600      # output cap per orchestrator reply
+    historyLimit: 30     # transcript messages sent with a request
+```
+
+## Verify
+
+```sh
+npm run check
+```
+
+`npm run check` (also `npx dsh-plugin verify` once the package is installed) validates the
+manifest, the bundle patch, locale resources, the detail document and its preview, the icon,
+both JavaScript halves, the Host export contract, the Client module-loader contract, the
+absence of literal colors, and that every copy key the panel uses exists in the dictionary.
+It exits non-zero on the first failing category and prints every check.
+
+## Layout
+
+```
+package.json          manifest, exports, bundle patch and Client-half declaration
+cordis.patch.yml      the Host row this bundle inserts
+index.js              Host half: thread store, model bridge, /orchestrator route
+client.js             Client half: tab type, tab body, tab title
+locale/{en,zh}.json   Plugin Manager title, description and detail document
+docs/DETAIL.md        single feature image for the bundle detail page
+icon.svg              plugin icon
+scripts/cli.mjs       the verify command
+```
+
+## Limitations
+
+- The right sidebar's tabs are stored per session, so the panel opens once per session. It then
+  always shows the thread of the workspace that session belongs to: switching between sessions of
+  the same workspace keeps one thread, and opening the tab in a different workspace loads that
+  workspace's thread. With no session selected the right sidebar has no surface, so the tab
+  cannot render.
+- The panel has no tools. It produces plans and instructions; applying them is the worker
+  session's job, which is what **Send to left session** is for.
+- Compaction and promotion make one extra model request each.
+- An answer stopped with **Stop** keeps whatever text arrived and is marked *stopped* in the transcript.
+- Threads are local to this machine and are not synchronized between devices.
+
+## License
+
+MIT. See [LICENSE](LICENSE).

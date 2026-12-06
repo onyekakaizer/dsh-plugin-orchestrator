@@ -1,0 +1,6 @@
+- insert:
+    - id: orchestrator
+      name: dsh-plugin-orchestrator
+      config:
+        maxTokens: 1600
+        historyLimit: 30
