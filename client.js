@@ -60,6 +60,10 @@ window.__ModuleLoader__.load({
       'error.retry': 'Retry',
       'error.http': 'The orchestrator service did not answer. Retry after the plugin restarts.',
       'action.stopped': 'stopped',
+      'status.working': 'Working…',
+      'status.inspecting': 'Inspecting the project…',
+      'action.onboard': 'Brief me on this project',
+      'empty.onboard': 'A fresh workspace thread starts with a grounded project briefing.',
       'action.regenerate': 'Regenerate',
       'action.more': 'More actions',
       'action.clear': 'Clear thread',
@@ -151,6 +155,10 @@ window.__ModuleLoader__.load({
       'error.retry': '重试',
       'error.http': 'Orchestrator 服务没有响应，请稍后重试。',
       'action.stopped': '已停止',
+      'status.working': '处理中…',
+      'status.inspecting': '正在检查项目…',
+      'action.onboard': '介绍一下这个项目',
+      'empty.onboard': '新的工作区线程会先给出一份有依据的项目简介。',
       'action.regenerate': '重新生成',
       'action.more': '更多操作',
       'action.clear': '清空线程',
@@ -320,9 +328,12 @@ body[data-ds-dark-theme] .orch-msg[data-role="assistant"] .orch-bubble { border-
 .orch-action[data-state="done"] { color:var(--dsw-alias-state-success-primary); }
 .orch-action[data-state="done"]:hover:not(:disabled) { background:var(--dsw-alias-interactive-bg-hover); color:var(--dsw-alias-state-success-primary); }
 .orch-activity { display:flex; align-items:center; gap:6px; padding:2px 14px 0; font-size:11px; color:var(--dsw-alias-label-tertiary); }
-.orch-activity-dot { width:6px; height:6px; border-radius:50%; background:var(--dsw-alias-brand-primary); }
-@media (prefers-reduced-motion: no-preference) { .orch-activity-dot { animation:orch-pulse 1.2s ease-in-out infinite; } }
-@keyframes orch-pulse { 0%,100% { opacity:.35 } 50% { opacity:1 } }
+.orch-run { display:flex; align-items:center; gap:8px; padding:6px 10px; border-radius:9px; border:1px solid var(--dsw-alias-border-l1); background:var(--dsw-alias-bg-layer-2); font-size:11px; color:var(--dsw-alias-label-secondary); }
+.orch-run-text { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.orch-spinner { flex:0 0 auto; width:14px; height:14px; border-radius:50%; border:2px solid var(--dsw-alias-border-l2); border-top-color:var(--dsw-alias-brand-primary); animation:orch-spin .7s linear infinite; }
+.orch-spinner--sm { width:10px; height:10px; border-width:1.5px; }
+@keyframes orch-spin { to { transform:rotate(360deg) } }
+@media (prefers-reduced-motion: reduce) { .orch-spinner { animation-duration:1.6s; } }
 .orch-link { appearance:none; border:0; background:transparent; color:var(--dsw-alias-label-secondary); font:inherit; font-size:10px; padding:0; cursor:pointer; text-decoration:underline; text-underline-offset:2px; }
 .orch-link:hover { color:var(--dsw-alias-brand-primary); }
 .orch-link:disabled { color:var(--dsw-alias-label-tertiary); cursor:default; text-decoration:none; }
@@ -500,6 +511,7 @@ body[data-ds-dark-theme] .orch-msg[data-role="assistant"] .orch-bubble { border-
         if (frame.type === 'accepted') handlers.onAccepted?.(frame)
         else if (frame.type === 'delta') handlers.onDelta?.(frame.text ?? '')
         else if (frame.type === 'tool') handlers.onTool?.(frame)
+        else if (frame.type === 'retry') handlers.onRetry?.(frame)
         else if (frame.type === 'done') handlers.onDone?.(frame)
         else if (frame.type === 'failed') handlers.onFailed?.(frame.error ?? 'the model request failed')
       }
@@ -870,6 +882,8 @@ body[data-ds-dark-theme] .orch-msg[data-role="assistant"] .orch-bubble { border-
       const sendRef = useRef(null)
       const stopRef = useRef(null)
       const focusStopRef = useRef(false)
+      const onboardedRef = useRef('')
+      const sawMessagesRef = useRef(false)
 
       const setPresentation = useCallback((patch) => {
         writeUi(patch)
@@ -1142,6 +1156,9 @@ body[data-ds-dark-theme] .orch-msg[data-role="assistant"] .orch-bubble { border-
             },
             onDelta: (chunk) => setLive(current => current + chunk),
             onTool: (frame) => setActivity(typeof frame.label === 'string' && frame.label !== '' ? frame.label : frame.name),
+            // The Host automatically continues a stalled onboarding turn; keep the
+            // same spinner and label running across that hidden retry.
+            onRetry: () => setActivity(translate('status.inspecting')),
             onDone: (frame) => {
               if (keep(frame) === false) return
               setThread(current => (current !== null && current.id === sentThreadId ? frame.thread : current))
@@ -1222,6 +1239,40 @@ body[data-ds-dark-theme] .orch-msg[data-role="assistant"] .orch-bubble { border-
       const onQuickStatus = useCallback(() => {
         void submitText(translate('quick.statusPrompt'), { clearDraft: false, restoreDraft: false })
       }, [submitText, translate])
+
+      /** Start, or retry, the opening project briefing for a fresh thread. */
+      const onOnboard = useCallback(() => {
+        if (thread === null || streaming || busy !== '') return
+        void runTurn({ op: 'onboarding', threadId: thread.id, sessionId, activeSessionId: getActiveSessionId?.() }, {
+          sentThreadId: thread.id,
+          restoreDraft: false,
+        })
+      }, [busy, getActiveSessionId, runTurn, sessionId, streaming, thread])
+
+      /** Remember that this mount has seen a populated thread. */
+      useEffect(() => {
+        if (thread === null) return
+        if (Array.isArray(thread.messages) && thread.messages.length > 0) sawMessagesRef.current = true
+      }, [thread])
+
+      /**
+       * A workspace thread that opens empty onboards itself once.
+       *
+       * The ref keeps a failed or cleared thread from looping the automatic
+       * request; the empty-state button is the explicit retry after that.
+       */
+      useEffect(() => {
+        if (loading || streaming || thread === null) return
+        if (ui.mode !== 'workspace' || thread.mode !== 'workspace') return
+        if (Array.isArray(thread.messages) === false || thread.messages.length > 0) return
+        if (sawMessagesRef.current || hasSelection === false || busy !== '') return
+        if (onboardedRef.current === thread.id) return
+        onboardedRef.current = thread.id
+        void runTurn({ op: 'onboarding', threadId: thread.id, sessionId, activeSessionId: getActiveSessionId?.() }, {
+          sentThreadId: thread.id,
+          restoreDraft: false,
+        })
+      }, [busy, getActiveSessionId, hasSelection, loading, runTurn, sessionId, streaming, thread, ui.mode])
 
       /** Re-run the last prompt, dropping the answer it replaces. */
       const onRegenerate = useCallback(async () => {
@@ -1782,7 +1833,23 @@ body[data-ds-dark-theme] .orch-msg[data-role="assistant"] .orch-bubble { border-
           summaryOpen ? h('div', { className: 'orch-summary-body' }, thread.summary) : null)
         : null
 
+      // A real circular spinner, not a pulse: it is mounted for exactly as long
+      // as this panel has a streaming turn and unmounted when the turn lands or
+      // the user stops it.
+      const runningStatus = streaming
+        ? h('div', {
+          className: 'orch-run',
+          role: 'status',
+          'aria-live': 'polite',
+          'aria-busy': 'true',
+          'data-running': 'true',
+        },
+        h('span', { className: 'orch-spinner', 'aria-hidden': 'true' }),
+        h('span', { className: 'orch-run-text' }, activity !== '' ? activity : translate('status.working')))
+        : null
+
       const status = h('div', { className: 'orch-status' },
+        runningStatus,
         error === ''
           ? null
           : h('div', { className: 'orch-error', role: 'alert' },
@@ -1838,6 +1905,17 @@ body[data-ds-dark-theme] .orch-msg[data-role="assistant"] .orch-bubble { border-
           : messages.length === 0 && live === ''
             ? h('div', { className: 'orch-empty' },
               h('span', null, ui.mode === 'idea' ? translate('empty.idea') : translate('empty.workspace')),
+              ui.mode === 'workspace' && thread !== null
+                ? h('span', null, translate('empty.onboard'))
+                : null,
+              ui.mode === 'workspace' && thread !== null
+                ? h('button', {
+                  type: 'button',
+                  className: 'orch-send',
+                  disabled: canSend === false || streaming,
+                  onClick: onOnboard,
+                }, translate('action.onboard'))
+                : null,
               ui.mode === 'idea' && ideaThreads.length === 0
                 ? h('button', {
                   type: 'button',
@@ -1875,7 +1953,7 @@ body[data-ds-dark-theme] .orch-msg[data-role="assistant"] .orch-bubble { border-
           : null,
         streaming && activity !== ''
           ? h('div', { className: 'orch-activity', role: 'status', 'aria-live': 'polite' },
-            h('span', { className: 'orch-activity-dot' }),
+            h('span', { className: 'orch-spinner orch-spinner--sm', 'aria-hidden': 'true' }),
             h('span', null, activity))
           : null)
 

@@ -59,6 +59,11 @@ title bar inside the panel. Everything lives in the composer block at the bottom
   allowlist is refused (`--output`, `-c`, `--upload-pack`, …). Model-supplied paths are resolved,
   canonicalized, and rejected when they leave the workspace root — a `../` or symlink escape
   fails closed, and directory walks never follow symlinks.
+- **Automatic onboarding.** A fresh workspace thread opens with a project briefing instead of
+  waiting for a first question. The prompt requires the model to call the file-reading tools
+  before writing; when it stops on a short "let me take a look" preamble without inspecting
+  anything or answering the required sections, the Host continues the turn automatically (up to
+  two times) and drops that preamble from the final answer.
 - The selected model also sees lightweight project context each turn: the workspace name and
   root, the recent sessions in that workspace with their state, and the tail of the active
   session (secondary to the directory itself).
@@ -175,6 +180,8 @@ The composer accepts any file, not only images:
   switching models); the replaced answer is dropped from the transcript.
 - **Project & session status** above the composer sends one read-only inspection prompt that
   checks git state, recent commits, structure and active sessions.
+- A circular spinner in the status strip stays visible while a turn streams or executes tools,
+  and disappears as soon as the turn lands or Stop is pressed.
 
 ## Install
 
@@ -212,7 +219,8 @@ any right-Sidebar pane.
 
 ## Inspection limits
 
-A turn runs at most four model rounds and ten tool calls, and each tool result reaches the
+A turn runs at most four model rounds (plus up to two automatic onboarding continuations) and
+ten tool calls, and each tool result reaches the
 model truncated to 9,000 characters. `read` opens files up to 2 MB and returns 2,000 lines by
 default (5,000 at most); `glob` returns 400 paths; `grep` returns 200 matches, scans files up to
 512 KB, and skips binary files. A directory walk visits at most 40,000 entries and 14 levels.

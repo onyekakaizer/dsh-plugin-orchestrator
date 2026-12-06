@@ -6,13 +6,16 @@
  *
  * 1. **Host** — the real `index.js` is mounted against a fake Cordis context
  *    whose services are stubs, and driven through its HTTP handler. This covers
- *    workspace resolution (live Session, session catalog, mounted hint) and the
- *    per-workspace right-pane state, including persistence across a restart.
+ *    workspace resolution (live Session, session catalog, mounted hint), the
+ *    per-workspace right-pane state including persistence across a restart, and
+ *    the onboarding turn: its tool-first prompt, its automatic continuation of a
+ *    preamble-only stop, and the cases that must not continue.
  * 2. **Client controller** — the real `client.js` is loaded through a
  *    `window.__ModuleLoader__` stub and `apply()` is run against a fake sidebar
  *    controller. No React render happens; this tests the watcher that restores
  *    or hides the pane on Session and workspace switches, the explicit-close
- *    handler, and the mount marker.
+ *    handler, the mount marker, automatic onboarding of a fresh thread, and the
+ *    circular running spinner across streaming, idle, and Stop.
  *
  * Run with `npm test`, or as part of `npm run check`.
  */
@@ -494,6 +497,157 @@ await test('clear thread empties one thread and keeps the pane state and workspa
   }
 })
 
+/* ------------------------------------------------------- onboarding -- */
+
+const onboardingBriefing = [
+  '## Overview',
+  'The demo project is a small workspace used by the integration tests.',
+  '',
+  '## Structure',
+  '- README.md — the only project file.',
+  '',
+  '## Entry points',
+  '- README.md — start here.',
+  '',
+  '## How to run',
+  '- `npm test` runs the checks.',
+  '',
+  '## Next step',
+  'Add the first source file.',
+].join('\n')
+const onboardingPreamble = 'Sure — let me take a look at the project.'
+
+/** A fake model that stalls on a preamble the first time and then briefs. */
+function preambleLlm(requests) {
+  return {
+    listProviders: () => [{ id: 'demo', name: 'Demo' }],
+    listModels: async () => [{ id: 'demo-1', name: 'Demo One' }],
+    stream: async function* (options) {
+      requests.push(options)
+      if (requests.length === 1) {
+        yield { type: 'text-delta', index: 0, text: onboardingPreamble }
+        yield { type: 'finish', reason: { kind: 'stop' } }
+        return
+      }
+      yield { type: 'text-delta', index: 0, text: onboardingBriefing }
+      yield { type: 'finish', reason: { kind: 'stop' } }
+    },
+  }
+}
+
+await writeFile(join(projectA, 'README.md'), '# alpha\n\nThe test workspace.\n')
+const onboardHome = join(home, 'onboard-store')
+await mkdir(onboardHome, { recursive: true })
+const previousOnboardHome = process.env.DSH_HOME
+process.env.DSH_HOME = onboardHome
+try {
+  const requests = []
+  const onboardHost = await mountHost(services, { cacheBust: '?onboarding=1', llm: preambleLlm(requests) })
+  const boot = await onboardHost.post({ op: 'bootstrap', sessionId: 'session-a1' })
+  assert(boot.json.ok === true, `bootstrap failed: ${boot.json.error}`)
+  const threadId = boot.json.workspaceThread.id
+  assert(boot.json.workspaceThread.messages.length === 0, 'a fresh thread already had messages')
+
+  await test('onboarding tells the model to call file-reading tools before writing', async () => {
+    requests.length = 0
+    const { frames } = await onboardHost.post({ op: 'onboarding', threadId, sessionId: 'session-a1' })
+    const retry = frames.find(frame => frame.type === 'retry')
+    assert(retry !== undefined, 'the stalled onboarding turn was not continued')
+    assert(retry.reason === 'onboarding-preamble', `unexpected retry reason: ${retry.reason}`)
+    assert(requests.length === 2, `expected a continued turn, saw ${requests.length} model requests`)
+
+    const first = requests[0]
+    assert(first.system.includes('ONBOARDING TURN'), 'the system prompt carried no onboarding directive')
+    assert(/file-reading tools/i.test(first.system), 'the system prompt did not name the file-reading tools')
+    const instruction = first.messages
+      .filter(message => message.role === 'user')
+      .map(message => message.content?.find(block => block.type === 'text')?.text ?? '')
+      .find(text => text.includes('PROCEDURE')) ?? ''
+    assert(/first response MUST contain tool calls/i.test(instruction), 'the onboarding prompt does not require an immediate tool call')
+    assert(/Never answer with a preamble/i.test(instruction), 'the onboarding prompt does not forbid a preamble-only stop')
+    assert(/read the manifest/i.test(instruction), 'the onboarding prompt does not require reading files')
+
+    const done = frames.find(frame => frame.type === 'done')
+    assert(done !== undefined, `the continued onboarding turn failed: ${JSON.stringify(frames.at(-1))}`)
+    const assistant = done.thread.messages.at(-1)
+    assert(assistant.role === 'assistant', 'the onboarding answer was not stored')
+    assert(assistant.text.startsWith('## Overview'), `the preamble was not replaced: ${assistant.text.slice(0, 60)}`)
+    assert(assistant.text.includes('## Next step'), 'the briefing is missing its closing section')
+    assert(assistant.text.includes(onboardingPreamble) === false, 'the preamble survived into the final answer')
+    const storedUser = done.thread.messages.find(message => message.role === 'user')
+    assert(storedUser?.source === 'onboarding', 'the opening user line was not marked as onboarding')
+  })
+
+  await test('onboarding refuses an Idea thread and a thread that already has messages', async () => {
+    const idea = await onboardHost.post({ op: 'createIdea', title: 'Idea' })
+    const ideaDenied = await onboardHost.post({ op: 'onboarding', threadId: idea.json.thread.id, sessionId: 'session-a1' })
+    assert(ideaDenied.status === 400, `an Idea thread accepted onboarding: HTTP ${ideaDenied.status}`)
+
+    const again = await onboardHost.post({ op: 'onboarding', threadId, sessionId: 'session-a1' })
+    assert(again.status === 409, `a populated thread accepted onboarding: HTTP ${again.status}`)
+  })
+
+  await test('a complete answer is accepted without a continuation', async () => {
+    const directRequests = []
+    const directHome = join(home, 'onboard-direct')
+    await mkdir(directHome, { recursive: true })
+    process.env.DSH_HOME = directHome
+    const directLlm = {
+      listProviders: () => [{ id: 'demo', name: 'Demo' }],
+      listModels: async () => [{ id: 'demo-1', name: 'Demo One' }],
+      stream: async function* (options) {
+        directRequests.push(options)
+        yield { type: 'text-delta', index: 0, text: onboardingBriefing }
+        yield { type: 'finish', reason: { kind: 'stop' } }
+      },
+    }
+    const directHost = await mountHost(services, { cacheBust: '?onboarding=2', llm: directLlm })
+    const booted = await directHost.post({ op: 'bootstrap', sessionId: 'session-a1' })
+    const directThread = booted.json.workspaceThread.id
+    const { frames } = await directHost.post({ op: 'onboarding', threadId: directThread, sessionId: 'session-a1' })
+    assert(frames.every(frame => frame.type !== 'retry'), 'a complete briefing was retried')
+    assert(directRequests.length === 1, `expected one model request, saw ${directRequests.length}`)
+    const done = frames.find(frame => frame.type === 'done')
+    assert(done !== undefined, 'the direct onboarding turn failed')
+    assert(done.thread.messages.at(-1).text === onboardingBriefing, 'the complete briefing was rewritten')
+    process.env.DSH_HOME = onboardHome
+  })
+
+  await test('a tool-grounded onboarding answer is not retried', async () => {
+    const toolRequests = []
+    const toolHome = join(home, 'onboard-tools')
+    await mkdir(toolHome, { recursive: true })
+    process.env.DSH_HOME = toolHome
+    const toolLlm = {
+      listProviders: () => [{ id: 'demo', name: 'Demo' }],
+      listModels: async () => [{ id: 'demo-1', name: 'Demo One' }],
+      stream: async function* (options) {
+        toolRequests.push(options)
+        if (toolRequests.length === 1) {
+          yield {
+            type: 'block-end',
+            block: { type: 'tool-call', id: 'call-1', name: 'glob', arguments: '{"pattern":"README.md"}' },
+          }
+          yield { type: 'finish', reason: { kind: 'stop' } }
+          return
+        }
+        yield { type: 'text-delta', index: 0, text: onboardingBriefing }
+        yield { type: 'finish', reason: { kind: 'stop' } }
+      },
+    }
+    const toolHost = await mountHost(services, { cacheBust: '?onboarding=3', llm: toolLlm })
+    const booted = await toolHost.post({ op: 'bootstrap', sessionId: 'session-a1' })
+    const toolThread = booted.json.workspaceThread.id
+    const { frames } = await toolHost.post({ op: 'onboarding', threadId: toolThread, sessionId: 'session-a1' })
+    assert(frames.some(frame => frame.type === 'tool'), 'the inspection call never ran')
+    assert(frames.every(frame => frame.type !== 'retry'), 'a tool-grounded turn was retried')
+    assert(toolRequests.length === 2, `expected the tool round plus the answer, saw ${toolRequests.length}`)
+    process.env.DSH_HOME = onboardHome
+  })
+} finally {
+  process.env.DSH_HOME = previousOnboardHome
+}
+
 await rm(home, { recursive: true, force: true })
 
 /* ------------------------------------------------------------ client tests -- */
@@ -505,7 +659,7 @@ await rm(home, { recursive: true, force: true })
  * that is what makes attach/remove/send behaviour observable without a browser.
  * @returns the fake controller, render helpers, and recorded requests.
  */
-async function mountClient() {
+async function mountClient(options = {}) {
   let loaded
   globalThis.window = { __ModuleLoader__: { load(entry) { loaded = entry } } }
   const storage = new Map()
@@ -596,6 +750,7 @@ async function mountClient() {
 
   const sentMessages = []
   const state = {
+    holdFactory: null,
     thread: {
       id: 'th-1',
       mode: 'workspace',
@@ -605,7 +760,9 @@ async function mountClient() {
       provider: 'demo',
       model: 'demo-1',
       summary: '',
-      messages: [{ id: 'm1', role: 'assistant', text: 'Ready.', at: 1, provider: 'demo', model: 'demo-1' }],
+      messages: options.empty === true
+        ? []
+        : [{ id: 'm1', role: 'assistant', text: 'Ready.', at: 1, provider: 'demo', model: 'demo-1' }],
     },
   }
   globalThis.fetch = async (_url, init) => {
@@ -630,13 +787,14 @@ async function mountClient() {
     if (body.op === 'workspaceState') return json({ ok: true, workspaceId: '/Users/demo/project', open: true })
     if (body.op === 'workspaceOpen') return json({ ok: true, workspaceId: '/Users/demo/project', open: body.open === true })
     if (body.op === 'setModel') return json({ ok: true, thread: state.thread })
-    if (body.op === 'send') {
-      sentMessages.push(body)
+    if (body.op === 'send' || body.op === 'onboarding') {
+      if (body.op === 'send') sentMessages.push(body)
       const userMessage = {
         id: 'm-user',
         role: 'user',
-        text: body.text,
+        text: body.text ?? 'Onboarding: brief me on this project.',
         at: 2,
+        ...(body.op === 'onboarding' ? { source: 'onboarding' } : {}),
         ...(Array.isArray(body.attachments) && body.attachments.length > 0
           ? {
             attachments: body.attachments.map((attachment, index) => ({
@@ -663,6 +821,40 @@ async function mountClient() {
         { type: 'delta', text: 'Done.' },
         { type: 'done', message: { id: 'm-2', role: 'assistant', text: 'Done.', at: 3 }, thread: nextThread },
       ]
+      const holdFactory = state.holdFactory
+      state.holdFactory = null
+      if (typeof holdFactory === 'function') {
+        // A turn whose final frames wait on the test, so the running spinner is
+        // observable between the accepted frame and the done frame.
+        const gate = holdFactory()
+        let controllerRef
+        const streamBody = new ReadableStream({
+          start(controller) {
+            controllerRef = controller
+            const encoder = new TextEncoder()
+            controller.enqueue(encoder.encode(`${JSON.stringify(frames[0])}\n`))
+            gate.then(() => {
+              try {
+                for (const frame of frames.slice(1)) controller.enqueue(encoder.encode(`${JSON.stringify(frame)}\n`))
+                controller.close()
+              } catch {
+                /* the test stopped the turn before the gate opened */
+              }
+            })
+          },
+          cancel() { /* aborted by the panel */ },
+        })
+        if (init.signal !== undefined && init.signal !== null) {
+          init.signal.addEventListener('abort', () => {
+            try {
+              controllerRef?.error(new DOMException('Aborted', 'AbortError'))
+            } catch {
+              /* already errored or closed */
+            }
+          }, { once: true })
+        }
+        return new Response(streamBody, { status: 200 })
+      }
       return new Response(frames.map(frame => `${JSON.stringify(frame)}\n`).join(''), { status: 200 })
     }
     if (body.op === 'thread.clear') {
@@ -734,7 +926,18 @@ async function mountClient() {
 
   render()
   await settle()
-  return { pane, calls, sidebar, sentMessages, switchTo, settle, render, tree: () => tree }
+  return {
+    pane,
+    calls,
+    sidebar,
+    sentMessages,
+    switchTo,
+    settle,
+    render,
+    tree: () => tree,
+    /** Make the next streamed answer hold its tail until the returned resolver runs. */
+    holdNextStream(factory) { state.holdFactory = factory },
+  }
 }
 
 /** Walk a rendered tree, calling `visit` on every element node. */
@@ -936,7 +1139,87 @@ await test('the footer context indicator carries a session tooltip', async () =>
   assert(String(meta.props.title).startsWith('Session · '), `unexpected tooltip: ${meta.props.title}`)
 })
 
-/* ----------------------------------------------------------------- output -- */
+await test('the running status renders a circular spinner until the turn lands', async () => {
+  client.render()
+  await client.settle()
+  let release
+  client.holdNextStream(() => new Promise(resolve => { release = resolve }))
+
+  const textarea = findAllIn(client.tree(), node => node.props?.className === 'orch-input')[0]
+  assert(textarea !== undefined, 'the composer input is missing')
+  textarea.props.onChange({ target: { value: 'inspect the project' } })
+  await client.settle()
+  const send = findAllIn(client.tree(), node => node.props?.className === 'orch-send').at(-1)
+  assert(send !== undefined && send.props.disabled === false, 'the send control is not ready')
+  send.props.onClick()
+
+  await new Promise(resolve => setTimeout(resolve, 25))
+  client.render()
+  await client.settle(5)
+
+  const running = findAllIn(client.tree(), node => node.props?.className === 'orch-run')[0]
+  assert(running !== undefined, 'the status area shows no running row while streaming')
+  assert(running.props['aria-busy'] === 'true', 'the running row is not exposed as busy')
+  assert(findAllIn(client.tree(), node => node.props?.className === 'orch-spinner').length >= 1,
+    'no circular spinner rendered while streaming')
+  assert(String(textIn(running)).includes('status.working'), `unexpected running label: ${textIn(running)}`)
+
+  release()
+  await new Promise(resolve => setTimeout(resolve, 50))
+  client.render()
+  await client.settle()
+  assert(findAllIn(client.tree(), node => node.props?.className === 'orch-run').length === 0,
+    'the running row outlived the completed turn')
+  assert(findAllIn(client.tree(), node => node.props?.className === 'orch-spinner').length === 0,
+    'the spinner outlived the completed turn')
+})
+
+await test('stopping a turn clears the spinner without waiting for the stream', async () => {
+  let release
+  client.holdNextStream(() => new Promise(resolve => { release = resolve }))
+  client.render()
+  await client.settle()
+
+  const textarea = findAllIn(client.tree(), node => node.props?.className === 'orch-input')[0]
+  textarea.props.onChange({ target: { value: 'stop this turn' } })
+  await client.settle()
+  const send = findAllIn(client.tree(), node => node.props?.className === 'orch-send').at(-1)
+  send.props.onClick()
+  await new Promise(resolve => setTimeout(resolve, 25))
+  client.render()
+  await client.settle(5)
+
+  assert(findAllIn(client.tree(), node => node.props?.className === 'orch-spinner').length >= 1,
+    'the spinner was not running before the stop')
+  const stop = findAllIn(client.tree(), node => node.props?.className === 'orch-stop')[0]
+  assert(stop !== undefined, 'the stop control is missing while streaming')
+  stop.props.onClick()
+  await new Promise(resolve => setTimeout(resolve, 40))
+  client.render()
+  await client.settle()
+
+  assert(findAllIn(client.tree(), node => node.props?.className === 'orch-run').length === 0,
+    'the running row survived the stop')
+  assert(findAllIn(client.tree(), node => node.props?.className === 'orch-spinner').length === 0,
+    'the spinner survived the stop')
+  release()
+  await new Promise(resolve => setTimeout(resolve, 50))
+})
+
+/* ------------------------------------------------------ onboarding -- */
+
+const emptyClient = await mountClient({ empty: true })
+await emptyClient.settle()
+
+await test('a fresh workspace thread starts its onboarding turn automatically', async () => {
+  await emptyClient.settle()
+  const request = emptyClient.calls.find(call => call.op === 'onboarding')
+  assert(request !== undefined, 'a fresh workspace thread did not request onboarding')
+  assert(request.threadId === 'th-1', `onboarding addressed the wrong thread: ${request.threadId}`)
+  assert(request.sessionId === 'session-1', 'onboarding lost the on-screen session id')
+  const done = findAllIn(emptyClient.tree(), node => node.props?.className === 'orch-msg')
+  assert(done.length >= 1, 'the onboarding answer never rendered')
+})
 
 if (failures.length === 0) {
   process.stdout.write('\nall integration tests passed\n')

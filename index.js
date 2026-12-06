@@ -37,6 +37,14 @@ const GIT_COMMANDS = ['status', 'diff', 'log', 'show', 'rev-parse', 'ls-files']
 const MAX_TOOL_ROUNDS = 4
 /** Tool calls allowed across one turn. */
 const MAX_TOOL_CALLS = 10
+/** Automatic continuations of an onboarding turn that stalled on a preamble. */
+const MAX_ONBOARDING_CONTINUATIONS = 2
+/** A preamble at or under this length is treated as a stall, not an answer. */
+const ONBOARDING_PREAMBLE_MAX_CHARS = 480
+/** The visible user line that opens an onboarding turn. */
+const ONBOARDING_USER_TEXT = 'Onboarding: brief me on this project.'
+/** Headings an onboarding briefing must answer. */
+const ONBOARDING_SECTIONS = ['overview', 'structure', 'entry points', 'how to run', 'next step']
 /** Characters of one tool result that reach the model. */
 const MAX_TOOL_RESULT_CHARS = 9_000
 /** Wall-clock budget for one git inspection, in milliseconds. */
@@ -377,6 +385,37 @@ async function respond(ctx, log, store, running, config, req, res) {
       sendJson(res, 200, { ok: true, thread: toView(target), workspace, ideaThreads: listIdeaThreads(store) })
       return
     }
+    case 'onboarding': {
+      await store.load()
+      const thread = store.thread(body.threadId)
+      if (thread === undefined) {
+        sendJson(res, 404, { ok: false, error: 'thread not found' })
+        return
+      }
+      if (running.has(thread.id)) {
+        sendJson(res, 409, { ok: false, error: 'the orchestrator is still answering this thread' })
+        return
+      }
+      if (thread.mode !== 'workspace') {
+        sendJson(res, 400, { ok: false, error: 'onboarding is only available in a workspace thread' })
+        return
+      }
+      if (thread.messages.length > 0) {
+        sendJson(res, 409, { ok: false, error: 'this thread already has messages; onboarding only opens a fresh thread' })
+        return
+      }
+      const workspace = await resolveWorkspace(services, body.sessionId, body.activeSessionId)
+      if (workspace === undefined) {
+        sendJson(res, 409, { ok: false, error: 'no workspace is open to onboard' })
+        return
+      }
+      await streamReply(ctx, log, store, running, config, services, thread, body, ONBOARDING_USER_TEXT, res, {
+        appendUser: true,
+        attachments: [],
+        onboarding: true,
+      })
+      return
+    }
     case 'send': {
       await store.load()
       const thread = store.thread(body.threadId)
@@ -444,6 +483,7 @@ async function respond(ctx, log, store, running, config, req, res) {
       await streamReply(ctx, log, store, running, config, services, thread, body, lastUser.text, res, {
         appendUser: false,
         attachments: Array.isArray(lastUser.attachments) ? lastUser.attachments : [],
+        onboarding: lastUser.source === 'onboarding',
       })
       return
     }
@@ -500,6 +540,7 @@ async function streamReply(ctx, log, store, running, config, services, thread, b
       role: 'user',
       text,
       at: now,
+      ...(options.onboarding === true ? { source: 'onboarding' } : {}),
       ...(workspace === undefined ? {} : { workspacePath: workspace.path }),
       ...(Array.isArray(options.attachments) && options.attachments.length > 0
         ? { attachments: options.attachments }
@@ -535,6 +576,7 @@ async function streamReply(ctx, log, store, running, config, services, thread, b
       config,
       emit,
       attachments: Array.isArray(options.attachments) ? options.attachments : [],
+      onboarding: options.onboarding === true,
       signal: abort.signal,
     })
     answer = turn.text
@@ -962,7 +1004,7 @@ function workspaceRecord(services, workspacePath) {
  * @returns the complete system prompt.
  */
 function systemPrompt(input) {
-  const { mode, workspace, worker, context, summary, tools } = input
+  const { mode, workspace, worker, context, summary, tools, onboarding } = input
   const root = workspace?.path ?? 'an unknown folder'
   const canInspect = tools.length > 0
   const shared = [
@@ -1013,6 +1055,12 @@ function systemPrompt(input) {
       'This thread is workspace-independent brainstorming for new projects or cross-project concepts, and it has no project tools and no workspace root.',
       'Help the user shape the idea: clarify the goal, sketch the architecture, list the risks, and end with a short spec they can promote to a workspace thread.',
       'If the user asks about an existing project, tell them to switch to Workspace mode for that project, where you can inspect the files directly.',
+    )
+  }
+  if (onboarding === true) {
+    shared.push(
+      '',
+      'ONBOARDING TURN: this is the project\'s first briefing. Invoke the file-reading tools immediately — do not answer with a preamble that merely promises to look and then stops. Read the manifest, the top-level structure, and the entry points before writing, then answer with the five required sections (Overview, Structure, Entry points, How to run, Next step).',
     )
   }
   if (typeof summary === 'string' && summary.trim() !== '') {
@@ -1400,17 +1448,27 @@ async function runOrchestratorTurn(input) {
   // Workspace mode owns the project tools; Idea mode advertises none at all, so a
   // model can never try to call one there.
   const toolsEnabled = thread.mode === 'workspace' && root !== undefined
+  // Onboarding is only meaningful when the inspection tools exist; without them
+  // the briefing has to come from the surrounding context.
+  const onboarding = input.onboarding === true && toolsEnabled
   const inspection = toolsEnabled ? buildInspection(root) : { specs: [], names: new Set(), root: undefined }
   const context = workspace === undefined ? undefined : workspaceContext(services, workspace, sessionId)
+  const toolNames = inspection.specs.map(spec => spec.name)
   const system = systemPrompt({
     mode: thread.mode,
     workspace,
     worker,
     context,
     summary: thread.summary,
-    tools: inspection.specs.map(spec => spec.name),
+    tools: toolNames,
+    onboarding,
   })
   const working = requestMessages(thread, config.historyLimit)
+  if (onboarding) {
+    // The stored user line stays short so the transcript reads cleanly; the
+    // procedure itself is injected for this turn only.
+    working.push({ role: 'user', content: [{ type: 'text', text: onboardingInstruction(workspace, toolNames) }] })
+  }
   if (currentAttachments.length > 0) {
     // Only the message being sent carries its files; history keeps plain text so
     // a screenshot is not re-billed on every later turn.
@@ -1426,8 +1484,15 @@ async function runOrchestratorTurn(input) {
   let text = ''
   let failure
   let toolCalls = 0
+  let continuations = 0
+  // A stalled onboarding continuation spends one extra model round, so the
+  // budget grows in step instead of being consumed by the preamble.
+  let roundsBudget = MAX_TOOL_ROUNDS
+  // Text emitted before an automatic onboarding continuation; dropped from the
+  // final answer when the continuation actually produces the briefing.
+  let stripPrefixLength = 0
 
-  for (let round = 1; round <= MAX_TOOL_ROUNDS; round += 1) {
+  for (let round = 1; round <= roundsBudget; round += 1) {
     let roundText = ''
     const calls = []
     let finish
@@ -1463,7 +1528,28 @@ async function runOrchestratorTurn(input) {
       failure = roundFailure
       break
     }
-    if (calls.length === 0 || toolsEnabled === false) break
+    if (calls.length === 0 || toolsEnabled === false) {
+      if (onboarding
+        && continuations < MAX_ONBOARDING_CONTINUATIONS
+        && needsOnboardingContinuation(text, toolCalls)) {
+        continuations += 1
+        roundsBudget += 1
+        if (stripPrefixLength === 0) stripPrefixLength = text.length
+        if (roundText.trim() !== '') {
+          working.push({ role: 'assistant', content: [{ type: 'text', text: roundText }] })
+        }
+        working.push({ role: 'user', content: [{ type: 'text', text: onboardingCorrection(toolNames) }] })
+        // The Client keeps its spinner running on this frame; the user sees the
+        // turn as still working instead of a one-line answer that did nothing.
+        emit({
+          type: 'retry',
+          reason: 'onboarding-preamble',
+          attempt: continuations,
+        })
+        continue
+      }
+      break
+    }
 
     working.push({
       role: 'assistant',
@@ -1499,7 +1585,96 @@ async function runOrchestratorTurn(input) {
     }
   }
 
-  return { text, failure }
+  let answer = text
+  if (stripPrefixLength > 0 && onboardingSectionsAnswered(text) >= ONBOARDING_SECTIONS.length) {
+    const candidate = text.slice(stripPrefixLength).trimStart()
+    if (candidate.trim() !== '') answer = candidate
+  }
+  return { text: answer, failure, toolCalls, continuations }
+}
+
+/**
+ * The procedure injected into one onboarding turn.
+ * @param workspace - the bound workspace.
+ * @param tools - model-facing inspection tool names.
+ * @returns the instruction text added after the short stored user line.
+ */
+function onboardingInstruction(workspace, tools) {
+  const root = workspace?.path ?? 'the workspace'
+  const name = workspace?.name ?? basename(root)
+  return [
+    `Onboarding briefing for the workspace "${name}" at ${root}.`,
+    'This is the first turn of this workspace thread, so it must produce a grounded briefing instead of a question or a promise.',
+    '',
+    'PROCEDURE — inspect first, then write:',
+    tools.length > 0
+      ? `You have these read-only, file-reading inspection tools: ${tools.join(', ')}.`
+      : 'No inspection tools are mounted, so say that plainly rather than pretending to inspect.',
+    '1. Your first response MUST contain tool calls. Invoke the file-reading tools immediately: start with glob (or git status) for the top level, then read the manifest and the entry points you found.',
+    '2. Never answer with a preamble such as "Sure, let me take a look", "I will inspect the project", or "Give me a moment" and then stop. A reply that promises inspection without a tool call is a failed onboarding turn, and the harness automatically continues without waiting for the user.',
+    '3. Inspect before writing: list the top-level structure, open the primary entry point(s), read the package/project manifest, and check git status and recent commits when git is available.',
+    '4. End with exactly these five sections, each with a heading:',
+    '   ## Overview — what the project is and does, in two or three sentences.',
+    '   ## Structure — the directories and files that matter.',
+    '   ## Entry points — the files to open first and what each one starts.',
+    '   ## How to run — install, run, test, and verify commands justified by the files.',
+    '   ## Next step — the single most useful thing to do next.',
+    '5. Ground every claim in what you read; write "not found" instead of guessing, and keep the briefing compact.',
+  ].join('\n')
+}
+
+/**
+ * The corrective message appended when onboarding stalls on a preamble.
+ * @param tools - model-facing inspection tool names.
+ * @returns the continuation instruction.
+ */
+function onboardingCorrection(tools) {
+  return [
+    'Your previous message stopped before reading any file, so the onboarding briefing is incomplete.',
+    'Do not restate the request and do not describe what you are about to do. Call the file-reading tools now.',
+    tools.length > 0
+      ? `Call one of ${tools.join(', ')} — start with glob or git status, then read the manifest and the entry points.`
+      : '',
+    'When you answer, include all five headings: ## Overview, ## Structure, ## Entry points, ## How to run, ## Next step.',
+  ].filter(line => line !== '').join('\n')
+}
+
+/**
+ * Whether an onboarding turn stopped before doing the work.
+ *
+ * Fires only when no tool ran and the reply is either a brief preamble or is
+ * missing most of the required briefing sections. A tool-grounded answer is
+ * always accepted, and so is an answer that already carries every section.
+ * @param text - accumulated answer text.
+ * @param toolCalls - inspection calls executed so far.
+ * @returns whether to continue the turn automatically.
+ */
+function needsOnboardingContinuation(text, toolCalls) {
+  if (toolCalls > 0) return false
+  const trimmed = String(text ?? '').trim()
+  if (trimmed === '') return true
+  const answered = onboardingSectionsAnswered(trimmed)
+  if (answered >= ONBOARDING_SECTIONS.length) return false
+  return trimmed.length <= ONBOARDING_PREAMBLE_MAX_CHARS
+    || answered < Math.ceil(ONBOARDING_SECTIONS.length / 2)
+}
+
+/**
+ * Count the required onboarding headings present in a reply.
+ * @param text - candidate answer.
+ * @returns how many of `ONBOARDING_SECTIONS` appear as headings.
+ */
+function onboardingSectionsAnswered(text) {
+  // A continuation is concatenated onto the preamble, so a heading can arrive
+  // without a preceding newline; treating `#` runs as boundaries keeps the
+  // check correct for both separately streamed and concatenated text.
+  const normalized = String(text ?? '').toLowerCase().replace(/#{1,6}\s*/g, '\n')
+  let answered = 0
+  for (const section of ONBOARDING_SECTIONS) {
+    const pattern = new RegExp(`(^|\\n)\\s*(?:\\*\\*)?${section}\\b`, 'i')
+    if (pattern.test(normalized)) answered += 1
+  }
+  return answered
 }
 
 /**
