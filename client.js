@@ -254,21 +254,20 @@ body[data-ds-dark-theme] .orch-msg[data-role="assistant"] .orch-bubble { border-
 .orch-bubble[data-streaming="true"]::after { content:''; display:inline-block; width:6px; height:13px; margin-left:2px; vertical-align:-2px; background:var(--dsw-alias-brand-primary); animation:orch-blink 1s steps(2,start) infinite; }
 @keyframes orch-blink { 0%,50% { opacity:1 } 50.01%,100% { opacity:0 } }
 @media (prefers-reduced-motion: reduce) { .orch-bubble[data-streaming="true"]::after { animation:none } }
-.orch-meta { display:flex; align-items:center; flex-wrap:wrap; gap:6px; padding:0 2px; font-size:11px; color:var(--dsw-alias-label-tertiary); }
+.orch-meta { display:flex; align-items:center; flex-wrap:wrap; gap:4px; padding:0 2px; font-size:11px; color:var(--dsw-alias-label-tertiary); }
 @media (hover: hover) and (pointer: fine) {
   .orch-meta { opacity:0; transition:opacity .12s ease; }
   .orch-msg:hover .orch-meta, .orch-msg:focus-within .orch-meta { opacity:1; }
 }
 @media (prefers-reduced-motion: reduce) { .orch-meta { transition:none } }
 .orch-meta-model { font-size:10px; color:var(--dsw-alias-label-tertiary); }
-.orch-action { appearance:none; display:inline-flex; align-items:center; gap:4px; font:inherit; font-size:11px; line-height:1; padding:4px 10px; border-radius:6px; cursor:pointer; white-space:nowrap; border:1px solid var(--dsw-alias-border-l1); background:var(--dsw-alias-bg-layer-1); color:var(--dsw-alias-label-secondary); transition:background .12s ease, border-color .12s ease, color .12s ease; }
-.orch-action:hover:not(:disabled):not([data-state="done"]) { background:var(--dsw-alias-interactive-bg-hover); border-color:var(--dsw-alias-border-l2); color:var(--dsw-alias-label-primary); }
-.orch-action:active:not(:disabled):not([data-state="done"]) { background:var(--dsw-alias-interactive-bg-active); border-color:var(--dsw-alias-border-l2); color:var(--dsw-alias-label-primary); }
+.orch-action { appearance:none; display:inline-flex; align-items:center; justify-content:center; width:24px; height:24px; padding:0; border:1px solid transparent; border-radius:6px; background:transparent; color:var(--dsw-alias-label-tertiary); cursor:pointer; transition:background .12s ease, color .12s ease; }
+.orch-action:hover:not(:disabled) { background:var(--dsw-alias-interactive-bg-hover); color:var(--dsw-alias-label-primary); }
+.orch-action:active:not(:disabled) { background:var(--dsw-alias-interactive-bg-active); color:var(--dsw-alias-label-primary); }
 .orch-action:focus-visible { outline:2px solid var(--dsw-alias-brand-primary); outline-offset:1px; }
 .orch-action:disabled { opacity:.55; cursor:default; }
-.orch-action[data-tone="accent"] { border-color:var(--dsw-alias-brand-primary); color:var(--dsw-alias-brand-primary); background:var(--dsw-alias-bg-layer-1); }
-.orch-action[data-tone="accent"]:hover:not(:disabled):not([data-state="done"]) { background:var(--dsw-alias-interactive-bg-hover-accent); border-color:var(--dsw-alias-brand-primary); color:var(--dsw-alias-brand-primary); }
-.orch-action[data-state="done"] { border-color:var(--dsw-alias-state-success-primary); color:var(--dsw-alias-state-success-primary); cursor:default; }
+.orch-action[data-state="done"] { color:var(--dsw-alias-state-success-primary); }
+.orch-action[data-state="done"]:hover:not(:disabled) { background:var(--dsw-alias-interactive-bg-hover); color:var(--dsw-alias-state-success-primary); }
 .orch-activity { display:flex; align-items:center; gap:6px; padding:2px 14px 0; font-size:11px; color:var(--dsw-alias-label-tertiary); }
 .orch-activity-dot { width:6px; height:6px; border-radius:50%; background:var(--dsw-alias-brand-primary); }
 @media (prefers-reduced-motion: no-preference) { .orch-activity-dot { animation:orch-pulse 1.2s ease-in-out infinite; } }
@@ -603,7 +602,8 @@ body[data-ds-dark-theme] .orch-msg[data-role="assistant"] .orch-bubble { border-
         pulse: 'M2.5 8h2l1.5-3.5 2 7 1.5-3.5h4',
         more: 'M4 8h.01M8 8h.01M12 8h.01',
       }
-      return h('svg', { width: 12, height: 12, viewBox: '0 0 16 16', 'aria-hidden': true },
+      const size = props.size ?? 12
+      return h('svg', { width: size, height: size, viewBox: '0 0 16 16', 'aria-hidden': true },
         h('path', {
           d: paths[props.name] ?? paths.plus, fill: 'none', stroke: 'currentColor',
           strokeWidth: 1.5, strokeLinecap: 'round', strokeLinejoin: 'round',
@@ -636,39 +636,36 @@ body[data-ds-dark-theme] .orch-msg[data-role="assistant"] .orch-bubble { border-
           h('button', {
             type: 'button',
             className: 'orch-action',
-            'aria-label': copied ? translate('action.copied') : translate('action.copy'),
             'data-state': copied ? 'done' : undefined,
+            title: copied ? translate('action.copied') : translate('action.copy'),
+            'aria-label': copied ? translate('action.copied') : translate('action.copy'),
             onClick: () => onCopy(message.id, message.text),
           },
-          h(MiniIcon, { name: copied ? 'check' : 'copy' }),
-          copied ? translate('action.copied') : translate('action.copy')),
+          h(MiniIcon, { name: copied ? 'check' : 'copy', size: 14 })),
           message.role === 'assistant' && canDispatch
             ? h('button', {
               type: 'button',
               className: 'orch-action',
-              'data-tone': 'accent',
               'data-state': dispatched ? 'done' : undefined,
-              'aria-label': translate('action.dispatch'),
               title: translate('action.dispatchHint'),
+              'aria-label': translate('action.dispatch'),
+              'aria-busy': dispatching ? 'true' : undefined,
               disabled: dispatching,
               onClick: () => onDispatch(message.id, message.text),
             },
-            h(MiniIcon, { name: dispatched ? 'check' : 'arrow' }),
-            dispatching
-              ? translate('action.dispatchBusy')
-              : dispatched ? translate('action.dispatchDone') : translate('action.dispatch'))
+            h(MiniIcon, { name: dispatched ? 'check' : 'arrow', size: 14 }))
             : null,
           message.role === 'assistant' && isLastAssistant
             ? h('button', {
               type: 'button',
               className: 'orch-action',
-              'aria-label': translate('action.regenerate'),
               title: translate('action.regenerate'),
+              'aria-label': translate('action.regenerate'),
+              'aria-busy': regenerating ? 'true' : undefined,
               disabled: regenerating,
               onClick: () => onRegenerate(),
             },
-            h(MiniIcon, { name: 'refresh' }),
-            regenerating ? translate('action.regenerateBusy') : translate('action.regenerate'))
+            h(MiniIcon, { name: 'refresh', size: 14 }))
             : null))
     }
 
