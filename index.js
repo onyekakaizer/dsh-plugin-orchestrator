@@ -15,7 +15,7 @@
  */
 import { execFile } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { realpathSync } from 'node:fs'
+import { realpathSync, statSync } from 'node:fs'
 import { mkdir, readdir, readFile, rename, stat, writeFile } from 'node:fs/promises'
 import { basename, isAbsolute, join, relative, resolve } from 'node:path'
 import { homedir } from 'node:os'
@@ -123,6 +123,7 @@ async function respond(ctx, log, store, running, config, req, res) {
         models: await modelCatalog(services.llm),
         defaults: defaultSelection(services),
         limits: { maxTokens: config.maxTokens, historyLimit: config.historyLimit },
+        paths: { projectsRoot: defaultProjectsRoot() },
       })
       return
     }
@@ -145,6 +146,26 @@ async function respond(ctx, log, store, running, config, req, res) {
         return
       }
       sendJson(res, 200, { ok: true, thread: toView(thread) })
+      return
+    }
+    case 'createWorkspace': {
+      await store.load()
+      const thread = store.thread(body.threadId)
+      if (thread === undefined) {
+        sendJson(res, 404, { ok: false, error: 'thread not found' })
+        return
+      }
+      const outcome = await createProjectWorkspace(ctx, store, thread, body, services)
+      if (outcome.ok === false) {
+        sendJson(res, 200, { ok: false, error: outcome.error })
+        return
+      }
+      sendJson(res, 200, {
+        ok: true,
+        workspace: outcome.workspace,
+        thread: toView(outcome.thread),
+        ideaThreads: listIdeaThreads(store),
+      })
       return
     }
     case 'createIdea': {      await store.load()
@@ -248,7 +269,31 @@ async function respond(ctx, log, store, running, config, req, res) {
         sendJson(res, 400, { ok: false, error: 'empty message' })
         return
       }
-      await streamReply(ctx, log, store, running, config, services, thread, body, text, res)
+      await streamReply(ctx, log, store, running, config, services, thread, body, text, res, { appendUser: true })
+      return
+    }
+    case 'regenerate': {
+      await store.load()
+      const thread = store.thread(body.threadId)
+      if (thread === undefined) {
+        sendJson(res, 404, { ok: false, error: 'thread not found' })
+        return
+      }
+      if (running.has(thread.id)) {
+        sendJson(res, 409, { ok: false, error: 'the orchestrator is still answering this thread' })
+        return
+      }
+      // A regenerate drops the answer it replaces, so the retried prompt is
+      // never duplicated in the transcript.
+      while (thread.messages.length > 0 && thread.messages[thread.messages.length - 1].role === 'assistant') {
+        thread.messages.pop()
+      }
+      const lastUser = [...thread.messages].reverse().find(message => message.role === 'user')
+      if (lastUser === undefined) {
+        sendJson(res, 400, { ok: false, error: 'this thread has no prompt to regenerate' })
+        return
+      }
+      await streamReply(ctx, log, store, running, config, services, thread, body, lastUser.text, res, { appendUser: false })
       return
     }
     default:
@@ -269,7 +314,8 @@ async function respond(ctx, log, store, running, config, req, res) {
  * @param text - validated user text.
  * @param res - response to own.
  */
-async function streamReply(ctx, log, store, running, config, services, thread, body, text, res) {
+async function streamReply(ctx, log, store, running, config, services, thread, body, text, res, options = {}) {
+  const appendUser = options.appendUser !== false
   const llm = services.llm
   if (llm === undefined) {
     sendJson(res, 503, { ok: false, error: 'the llm service is not mounted in this profile' })
@@ -296,16 +342,30 @@ async function streamReply(ctx, log, store, running, config, services, thread, b
   })
 
   const now = Date.now()
-  const userMessage = {
-    id: `m_${randomUUID()}`,
-    role: 'user',
-    text,
-    at: now,
-    ...(workspace === undefined ? {} : { workspacePath: workspace.path }),
+  let userMessage
+  if (appendUser) {
+    userMessage = {
+      id: `m_${randomUUID()}`,
+      role: 'user',
+      text,
+      at: now,
+      ...(workspace === undefined ? {} : { workspacePath: workspace.path }),
+    }
+    thread.messages.push(userMessage)
+    thread.updatedAt = now
+  } else {
+    userMessage = [...thread.messages].reverse().find(message => message.role === 'user')
+    if (userMessage === undefined) {
+      sendJson(res, 400, { ok: false, error: 'this thread has no prompt to regenerate' })
+      return
+    }
   }
-  thread.messages.push(userMessage)
-  thread.updatedAt = now
-  emit({ type: 'accepted', userMessage: toMessage(userMessage), thread: toView(thread) })
+  emit({
+    type: 'accepted',
+    userMessage: toMessage(userMessage),
+    regenerated: appendUser === false,
+    thread: toView(thread),
+  })
 
   let answer = ''
   let failure
@@ -596,6 +656,154 @@ function requestMessages(thread, limit) {
   return messages
 }
 
+/* ------------------------------------------------------- project setup -- */
+
+/**
+ * Default parent directory for a newly created project workspace.
+ * @returns `~/Documents` when it exists, otherwise the home directory.
+ */
+function defaultProjectsRoot() {
+  const documents = join(homedir(), 'Documents')
+  return isDirectorySync(documents) ? documents : homedir()
+}
+
+/**
+ * Whether a path exists and is a directory.
+ * @param target - candidate path.
+ * @returns whether it is a readable directory.
+ */
+function isDirectorySync(target) {
+  try {
+    return statSync(target).isDirectory()
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Turn a user- or model-supplied name into one safe directory segment.
+ * @param value - proposed project name.
+ * @returns a lowercase slug, or an empty string when nothing usable remains.
+ */
+function normalizeProjectSlug(value) {
+  const slug = String(value ?? '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]+/g, '-')
+    .replace(/^[-._]+|[-._]+$/g, '')
+    .slice(0, 80)
+  if (slug === '' || slug === '.' || slug === '..') return ''
+  return slug
+}
+
+/**
+ * Create a project directory, register it as a Workspace, and move an Idea
+ * thread into that workspace.
+ *
+ * Everything outside the new directory is left untouched: the parent must
+ * already exist, an existing target must be empty, and the target may not sit
+ * inside a registered workspace, so no user repository can be modified.
+ * @param ctx - Host context carrying the workspace services.
+ * @param store - thread store.
+ * @param thread - the Idea thread being promoted.
+ * @param body - request payload (`parent`, `name`).
+ * @param services - lazily read Host services.
+ * @returns the created workspace and the moved thread, or a refusal reason.
+ */
+async function createProjectWorkspace(ctx, store, thread, body, services) {
+  const parentInput = typeof body.parent === 'string' ? body.parent.trim() : ''
+  const slug = normalizeProjectSlug(body.name)
+  if (parentInput === '') return { ok: false, error: 'choose a parent folder' }
+  if (isAbsolute(parentInput) === false) return { ok: false, error: 'the parent folder must be an absolute path' }
+  if (slug === '') return { ok: false, error: 'choose a project name' }
+  const parent = safeRealpath(parentInput)
+  if (isDirectorySync(parent) === false) {
+    return { ok: false, error: `the parent folder "${parentInput}" does not exist` }
+  }
+  const target = join(parent, slug)
+  if (target === parent || target === '/') return { ok: false, error: 'refusing to create a workspace at that path' }
+
+  // Never create inside a folder DSH already treats as a workspace: that is a
+  // user project, and this operation must not touch it.
+  const registered = safeCall(() => services.workspaceRegistry?.list()) ?? []
+  for (const workspace of Array.isArray(registered) ? registered : []) {
+    const workspacePath = typeof workspace?.path === 'string' ? safeRealpath(workspace.path) : ''
+    if (workspacePath === '') continue
+    const relation = relative(workspacePath, target)
+    const inside = relation === ''
+      || (isAbsolute(relation) === false && relation.split(/[\\/]/)[0] !== '..')
+    if (inside) {
+      return { ok: false, error: `refusing to create a project inside the existing workspace "${workspacePath}"` }
+    }
+  }
+
+  const existing = await statSafe(target)
+  if (existing !== undefined) {
+    if (existing.isDirectory() === false) {
+      return { ok: false, error: `"${target}" already exists and is not a folder` }
+    }
+    let entries
+    try {
+      entries = await readdir(target)
+    } catch (error) {
+      return { ok: false, error: `cannot inspect "${target}": ${messageOf(error)}` }
+    }
+    if (entries.length > 0) return { ok: false, error: `"${target}" already exists and is not empty` }
+  } else {
+    try {
+      // Non-recursive on purpose: a missing parent is a mistake, not something
+      // to paper over by creating a tree the user did not ask for.
+      await mkdir(target)
+    } catch (error) {
+      return { ok: false, error: `cannot create "${target}": ${messageOf(error)}` }
+    }
+  }
+
+  let workspace
+  try {
+    const controller = ctx.get('workspaceController')
+    if (controller !== undefined) {
+      const created = await controller.create({ path: target })
+      workspace = created?.workspace
+    }
+    if (workspace === undefined) {
+      const registry = ctx.get('workspaceRegistry')
+      if (registry === undefined) throw new Error('the workspace registry is not mounted')
+      workspace = await registry.create(target)
+    }
+  } catch (error) {
+    return { ok: false, error: `the folder was created but DSH could not register it: ${messageOf(error)}` }
+  }
+  const workspacePath = typeof workspace?.path === 'string' ? workspace.path : target
+  const workspaceTitle = typeof workspace?.title === 'string' && workspace.title !== '' ? workspace.title : slug
+  const workspaceId = workspace?.workspaceId ?? workspace?.id
+
+  // Move the brainstorming history into this workspace's single thread.
+  const sibling = store.all().find(candidate =>
+    candidate.id !== thread.id && candidate.mode === 'workspace' && candidate.workspacePath === workspacePath)
+  let moved
+  if (sibling === undefined) {
+    thread.mode = 'workspace'
+    thread.workspacePath = workspacePath
+    thread.workspaceName = workspaceTitle
+    thread.title = workspaceTitle
+    thread.updatedAt = Date.now()
+    moved = thread
+  } else {
+    sibling.messages.push(...thread.messages)
+    sibling.updatedAt = Date.now()
+    if (sibling.summary === '') sibling.summary = thread.summary
+    store.remove(thread.id)
+    moved = sibling
+  }
+  await store.save()
+  return {
+    ok: true,
+    workspace: { id: workspaceId, path: workspacePath, title: workspaceTitle },
+    thread: moved,
+  }
+}
+
 /* ---------------------------------------------------------- inspection -- */
 
 /**
@@ -750,7 +958,10 @@ let MATCHER_CACHE
 async function runOrchestratorTurn(input) {
   const { llm, thread, selection, workspace, worker, services, sessionId, config, emit, signal } = input
   const root = workspace?.path
-  const inspection = root === undefined ? { specs: [], names: new Set(), root: undefined } : buildInspection(root)
+  // Workspace mode owns the project tools; Idea mode advertises none at all, so a
+  // model can never try to call one there.
+  const toolsEnabled = thread.mode === 'workspace' && root !== undefined
+  const inspection = toolsEnabled ? buildInspection(root) : { specs: [], names: new Set(), root: undefined }
   const context = workspace === undefined ? undefined : workspaceContext(services, workspace, sessionId)
   const system = systemPrompt({
     mode: thread.mode,
@@ -782,7 +993,7 @@ async function runOrchestratorTurn(input) {
       messages: working,
       maxTokens,
       signal,
-      ...(inspection.specs.length > 0 ? { tools: inspection.specs } : {}),
+      ...(toolsEnabled ? { tools: inspection.specs } : {}),
     }
     for await (const chunk of llm.stream(request)) {
       if (chunk.type === 'text-delta' && typeof chunk.text === 'string' && chunk.text !== '') {
@@ -802,7 +1013,7 @@ async function runOrchestratorTurn(input) {
       failure = roundFailure
       break
     }
-    if (calls.length === 0) break
+    if (calls.length === 0 || toolsEnabled === false) break
 
     working.push({
       role: 'assistant',

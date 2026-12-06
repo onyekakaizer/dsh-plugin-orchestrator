@@ -52,6 +52,28 @@ window.__ModuleLoader__.load({
       'error.retry': 'Retry',
       'error.http': 'The orchestrator service did not answer. Retry after the plugin restarts.',
       'action.stopped': 'stopped',
+      'action.regenerate': 'Regenerate',
+      'action.regenerateBusy': 'Regenerating…',
+      'rail.title': 'Ideas',
+      'rail.show': 'Show ideas',
+      'rail.hide': 'Hide ideas',
+      'rail.narrow': 'Widen the panel to show ideas',
+      'rail.empty': 'No ideas yet',
+      'rail.new': 'New idea',
+      'promote.append': 'Append to current workspace',
+      'promote.appendHint': 'Adds the summary to this workspace thread',
+      'promote.create': 'Create new project workspace…',
+      'promote.createHint': 'New folder, registered in the left sidebar',
+      'promote.noWorkspace': 'No workspace is open',
+      'project.parent': 'Parent folder',
+      'project.name': 'Folder name',
+      'project.target': 'Will create',
+      'project.create': 'Create workspace',
+      'project.creating': 'Creating…',
+      'project.cancel': 'Cancel',
+      'note.workspaceCreated': 'Workspace created and opened. Its Orchestrator thread already holds this idea.',
+      'quick.status': 'Project & session status',
+      'quick.statusPrompt': 'Give me a one-screen status report for this project. Check git status and the last few commits, list the top-level structure and the key entry points, and mention which sessions are active in this workspace right now. Use your inspection tools, then finish with the single most useful next step.',
       'action.drawer': 'Show idea threads',
       'action.drawerHide': 'Hide idea threads',
       'action.promote': 'Promote to workspace',
@@ -102,6 +124,28 @@ window.__ModuleLoader__.load({
       'error.retry': '重试',
       'error.http': 'Orchestrator 服务没有响应，请稍后重试。',
       'action.stopped': '已停止',
+      'action.regenerate': '重新生成',
+      'action.regenerateBusy': '重新生成中…',
+      'rail.title': '想法',
+      'rail.show': '显示想法',
+      'rail.hide': '隐藏想法',
+      'rail.narrow': '拉宽面板后可显示想法',
+      'rail.empty': '还没有想法',
+      'rail.new': '新想法',
+      'promote.append': '追加到当前工作区',
+      'promote.appendHint': '把摘要加入本工作区的工作区线程',
+      'promote.create': '创建新项目工作区…',
+      'promote.createHint': '新建文件夹并注册到左侧边栏',
+      'promote.noWorkspace': '当前没有打开的工作区',
+      'project.parent': '上级目录',
+      'project.name': '文件夹名',
+      'project.target': '将创建',
+      'project.create': '创建工作区',
+      'project.creating': '创建中…',
+      'project.cancel': '取消',
+      'note.workspaceCreated': '工作区已创建并打开，其 Orchestrator 线程已包含这个想法。',
+      'quick.status': '项目与会话状态',
+      'quick.statusPrompt': '请给出一屏式项目状态报告：检查 git 状态与最近提交，列出顶层结构与关键入口，并说明当前工作区有哪些会话活跃。请使用你的只读检查工具，最后给出最有价值的下一步。',
       'action.drawer': '显示想法列表',
       'action.drawerHide': '隐藏想法列表',
       'action.promote': '提升为工作区',
@@ -150,6 +194,7 @@ window.__ModuleLoader__.load({
 .orch-icon-btn { appearance:none; border:1px solid transparent; background:transparent; color:var(--dsw-alias-menu-icon); width:28px; height:28px; border-radius:8px; display:inline-flex; align-items:center; justify-content:center; cursor:pointer; padding:0; flex:0 0 auto; }
 .orch-icon-btn:hover { background:var(--dsw-alias-interactive-bg-hover); color:var(--dsw-alias-label-primary); }
 .orch-icon-btn[data-active="true"] { background:var(--dsw-alias-interactive-bg-active); color:var(--dsw-alias-label-primary); }
+.orch-icon-btn[data-tone="danger"] { color:var(--dsw-alias-state-error-primary); }
 .orch-sub { display:flex; align-items:center; flex-wrap:wrap; row-gap:6px; gap:6px; min-width:0; }
 .orch-badge { display:inline-flex; align-items:center; gap:5px; min-width:0; max-width:100%; padding:2px 8px; border-radius:999px; background:var(--dsw-alias-bg-layer-2); border:1px solid var(--dsw-alias-border-l1); color:var(--dsw-alias-label-secondary); font-size:11px; }
 .orch-badge strong { color:var(--dsw-alias-label-primary); font-weight:500; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
@@ -163,18 +208,28 @@ window.__ModuleLoader__.load({
 .orch-select:disabled { opacity:.6; cursor:default; }
 .orch-select-wrap { position:relative; display:inline-flex; align-items:center; flex:0 0 auto; }
 .orch-select-wrap svg { position:absolute; right:6px; pointer-events:none; color:var(--dsw-alias-menu-icon); }
-.orch-drawer { flex:0 0 auto; max-height:38%; overflow:auto; border-bottom:1px solid var(--dsw-alias-border-l1); padding:6px 0; }
-.orch-drawer-head { display:flex; align-items:center; gap:6px; padding:0 10px 6px; }
-.orch-drawer-label { font-size:11px; text-transform:uppercase; letter-spacing:.05em; color:var(--dsw-alias-label-tertiary); flex:1 1 auto; }
-.orch-row { display:flex; align-items:center; gap:6px; padding:5px 10px; cursor:pointer; min-width:0; }
-.orch-row:hover { background:var(--dsw-alias-interactive-bg-hover); }
-.orch-row[data-active="true"] { background:var(--dsw-alias-interactive-bg-active); }
-.orch-row-title { flex:1 1 auto; min-width:0; font:inherit; font-size:12px; text-align:left; color:var(--dsw-alias-label-primary); background:transparent; border:0; padding:0; cursor:pointer; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.orch-row-title:hover { color:var(--dsw-alias-brand-primary); }
-.orch-row-meta { font-size:10px; color:var(--dsw-alias-label-tertiary); white-space:nowrap; }
-.orch-row-actions { display:flex; gap:2px; flex:0 0 auto; }
-.orch-rename { flex:1 1 auto; min-width:0; font:inherit; font-size:12px; padding:3px 6px; border-radius:6px; border:1px solid var(--dsw-alias-brand-primary); background:var(--dsw-alias-bg-layer-1); color:var(--dsw-alias-label-primary); }
-.orch-empty-drawer { padding:4px 12px 6px; font-size:11px; color:var(--dsw-alias-label-tertiary); }
+.orch-main { display:flex; flex-direction:column; flex:1 1 auto; min-width:0; min-height:0; }
+.orch-split { display:flex; flex-direction:row; flex:1 1 auto; min-width:0; min-height:0; }
+.orch-rail { flex:0 0 200px; width:200px; display:flex; flex-direction:column; min-height:0; border-left:1px solid var(--dsw-alias-border-l1); background:var(--dsw-alias-bg-layer-1); }
+.orch-rail[data-collapsed="true"] { flex:0 0 40px; width:40px; }
+.orch-rail-head { flex:0 0 auto; display:flex; align-items:center; gap:2px; padding:5px 5px 5px 9px; border-bottom:1px solid var(--dsw-alias-border-l1); min-height:36px; }
+.orch-rail[data-collapsed="true"] .orch-rail-head { flex-direction:column; align-items:center; gap:4px; padding:5px 0; }
+.orch-rail-title { flex:1 1 auto; font-size:10px; font-weight:600; letter-spacing:.08em; text-transform:uppercase; color:var(--dsw-alias-label-tertiary); overflow:hidden; white-space:nowrap; }
+.orch-rail-list { flex:1 1 auto; min-height:0; overflow-y:auto; padding:4px; display:flex; flex-direction:column; gap:2px; }
+.orch-rail-row { display:flex; align-items:center; gap:2px; min-height:32px; padding:0 4px 0 8px; border-radius:8px; cursor:pointer; border:1px solid transparent; color:var(--dsw-alias-label-secondary); }
+.orch-rail-row:hover { background:var(--dsw-alias-interactive-bg-hover); }
+.orch-rail-row[data-active="true"] { background:var(--dsw-alias-interactive-bg-active); color:var(--dsw-alias-label-primary); }
+.orch-rail-row-title { flex:1 1 auto; min-width:0; font:inherit; font-size:12px; text-align:left; background:transparent; border:0; padding:0; color:inherit; cursor:pointer; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.orch-rail-row-actions { display:flex; gap:0; flex:0 0 auto; opacity:0; transition:opacity .12s ease; }
+.orch-rail-row:hover .orch-rail-row-actions, .orch-rail-row:focus-within .orch-rail-row-actions, .orch-rail-row[data-confirm="true"] .orch-rail-row-actions { opacity:1; }
+@media (hover: none), (pointer: coarse) { .orch-rail-row-actions { opacity:1; } }
+@media (prefers-reduced-motion: reduce) { .orch-rail-row-actions { transition:none; } }
+.orch-rail-empty { padding:8px 9px; font-size:11px; color:var(--dsw-alias-label-tertiary); }
+.orch-rail-vertical { writing-mode:vertical-rl; font-size:10px; font-weight:600; letter-spacing:.14em; text-transform:uppercase; color:var(--dsw-alias-label-tertiary); }
+.orch-rail-open { display:flex; flex-direction:column; align-items:center; gap:4px; padding:2px 0; }
+.orch-rail-foot { flex:0 0 auto; padding:4px; border-top:1px solid var(--dsw-alias-border-l1); }
+.orch-rail-foot[data-collapsed="true"] { display:flex; justify-content:center; }
+.orch-rail .orch-icon-btn { width:24px; height:24px; border-radius:6px; }
 .orch-thread { flex:1 1 auto; min-height:0; overflow-y:auto; overflow-x:hidden; padding:10px 0 4px; scrollbar-color:var(--dsw-alias-scrollbar-bg-l1) transparent; }
 .orch-msg { display:flex; flex-direction:column; gap:5px; padding:6px 12px; }
 .orch-msg[data-role="user"] { align-items:flex-end; }
@@ -233,6 +288,23 @@ body[data-ds-dark-theme] .orch-msg[data-role="assistant"] .orch-bubble { border-
 .orch-note { padding:6px 10px; border-radius:9px; border:1px solid var(--dsw-alias-border-l1); color:var(--dsw-alias-label-secondary); background:var(--dsw-alias-bg-layer-2); font-size:11px; }
 .orch-confirm { display:flex; flex-wrap:wrap; align-items:center; gap:6px; padding:7px 10px; border-radius:9px; border:1px solid var(--dsw-alias-border-l2); background:var(--dsw-alias-bg-layer-2); font-size:11px; color:var(--dsw-alias-label-secondary); }
 .orch-confirm-text { flex:1 1 140px; min-width:0; }
+.orch-menu { display:flex; flex-direction:column; gap:2px; padding:4px; border-radius:10px; border:1px solid var(--dsw-alias-border-l2); background:var(--dsw-alias-bg-overlay); }
+.orch-menu-row { display:flex; flex-direction:column; align-items:flex-start; gap:2px; text-align:left; width:100%; padding:6px 8px; border-radius:8px; border:1px solid transparent; background:transparent; color:var(--dsw-alias-label-primary); font:inherit; cursor:pointer; }
+.orch-menu-row:hover:not(:disabled) { background:var(--dsw-alias-interactive-bg-hover); }
+.orch-menu-row:disabled { color:var(--dsw-alias-label-tertiary); cursor:default; }
+.orch-menu-row strong { font-size:12px; font-weight:600; }
+.orch-menu-row span { font-size:11px; color:var(--dsw-alias-label-tertiary); }
+.orch-project { display:flex; flex-direction:column; gap:6px; padding:8px 10px; border-radius:10px; border:1px solid var(--dsw-alias-border-l2); background:var(--dsw-alias-bg-layer-2); font-size:11px; color:var(--dsw-alias-label-secondary); }
+.orch-project-row { display:flex; flex-wrap:wrap; align-items:center; gap:6px; }
+.orch-project-label { flex:0 0 auto; min-width:74px; font-size:11px; color:var(--dsw-alias-label-tertiary); }
+.orch-project input { flex:1 1 120px; min-width:0; font:inherit; font-size:12px; padding:4px 7px; border-radius:6px; border:1px solid var(--dsw-alias-border-l1); background:var(--dsw-alias-bg-layer-1); color:var(--dsw-alias-label-primary); }
+.orch-project input:focus { outline:none; border-color:var(--dsw-alias-brand-primary); }
+.orch-project-target { font-family:var(--dsh-font-family-code, ui-monospace, monospace); font-size:11px; color:var(--dsw-alias-label-secondary); overflow-wrap:anywhere; }
+.orch-quick { flex:0 0 auto; display:flex; align-items:center; gap:6px; padding:0 0 6px; }
+.orch-chip { appearance:none; display:inline-flex; align-items:center; gap:5px; font:inherit; font-size:11px; line-height:1; padding:5px 10px; border-radius:999px; cursor:pointer; border:1px solid var(--dsw-alias-border-l1); background:var(--dsw-alias-bg-layer-2); color:var(--dsw-alias-label-secondary); }
+.orch-chip:hover:not(:disabled) { background:var(--dsw-alias-interactive-bg-hover); border-color:var(--dsw-alias-border-l2); color:var(--dsw-alias-label-primary); }
+.orch-chip:active:not(:disabled) { background:var(--dsw-alias-interactive-bg-active); }
+.orch-chip:disabled { opacity:.55; cursor:default; }
 .orch-composer { flex:0 0 auto; padding:8px 12px 10px; border-top:1px solid var(--dsw-alias-border-l1); display:flex; flex-direction:column; gap:6px; }
 .orch-input { width:100%; min-height:58px; max-height:150px; resize:vertical; font:inherit; font-size:13px; line-height:1.5; padding:8px 10px; border-radius:10px; border:1px solid var(--dsw-alias-border-l1); background:var(--dsw-alias-bg-layer-1); color:var(--dsw-alias-label-primary); }
 .orch-input::placeholder { color:var(--dsw-alias-label-tertiary); }
@@ -404,11 +476,11 @@ body[data-ds-dark-theme] .orch-msg[data-role="assistant"] .orch-bubble { border-
         const parsed = JSON.parse(globalThis.localStorage?.getItem(UI_KEY) ?? '{}')
         return {
           mode: parsed?.mode === 'idea' ? 'idea' : 'workspace',
-          drawerOpen: parsed?.drawerOpen !== false,
+          railOpen: (parsed?.railOpen ?? parsed?.drawerOpen) !== false,
           activeIdeaId: typeof parsed?.activeIdeaId === 'string' ? parsed.activeIdeaId : '',
         }
       } catch {
-        return { mode: 'workspace', drawerOpen: true, activeIdeaId: '' }
+        return { mode: 'workspace', railOpen: true, activeIdeaId: '' }
       }
     }
 
@@ -516,6 +588,11 @@ body[data-ds-dark-theme] .orch-msg[data-role="assistant"] .orch-bubble { border-
         copy: 'M5.5 5.5h7v7h-7zM3.5 10.5v-7h7',
         arrow: 'M3 8h9M9 5l3 3-3 3',
         check: 'M3.5 8.5l3 3 6-7',
+        refresh: 'M13 8a5 5 0 1 1-1.6-3.7M13 2.5V5h-2.5',
+        close: 'M4 4l8 8M12 4l-8 8',
+        chevronLeft: 'M10 4L6 8l4 4',
+        chevronRight: 'M6 4l4 4-4 4',
+        pulse: 'M2.5 8h2l1.5-3.5 2 7 1.5-3.5h4',
       }
       return h('svg', { width: 12, height: 12, viewBox: '0 0 16 16', 'aria-hidden': true },
         h('path', {
@@ -531,7 +608,7 @@ body[data-ds-dark-theme] .orch-msg[data-role="assistant"] .orch-bubble { border-
     function MessageRow(props) {
       const {
         message, translate, onDispatch, onCopy, onCopyBlock, copiedBlockKey,
-        dispatching, dispatched, copied, canDispatch,
+        dispatching, dispatched, copied, canDispatch, isLastAssistant, onRegenerate, regenerating,
       } = props
       return h('div', { className: 'orch-msg', 'data-role': message.role },
         h('div', { className: 'orch-bubble', 'data-streaming': 'false' }, renderBody(message.text, {
@@ -571,6 +648,18 @@ body[data-ds-dark-theme] .orch-msg[data-role="assistant"] .orch-bubble { border-
             dispatching
               ? translate('action.dispatchBusy')
               : dispatched ? translate('action.dispatchDone') : translate('action.dispatch'))
+            : null,
+          message.role === 'assistant' && isLastAssistant
+            ? h('button', {
+              type: 'button',
+              className: 'orch-action',
+              'aria-label': translate('action.regenerate'),
+              title: translate('action.regenerate'),
+              disabled: regenerating,
+              onClick: () => onRegenerate(),
+            },
+            h(MiniIcon, { name: 'refresh' }),
+            regenerating ? translate('action.regenerateBusy') : translate('action.regenerate'))
             : null))
     }
 
@@ -579,7 +668,7 @@ body[data-ds-dark-theme] .orch-msg[data-role="assistant"] .orch-bubble { border-
      * @param props - framework-injected `sessionId`, copy, and the Host bridge.
      */
     function OrchestratorPanel(props) {
-      const { sessionId, translate } = props
+      const { sessionId, translate, openWorkspace } = props
       const remote = props.remote
       const [ui, setUi] = useState(readUi)
       const [boot, setBoot] = useState(null)
@@ -602,7 +691,12 @@ body[data-ds-dark-theme] .orch-msg[data-role="assistant"] .orch-bubble { border-
       const [editingTitle, setEditingTitle] = useState('')
       const [pendingDeleteId, setPendingDeleteId] = useState('')
       const [summaryOpen, setSummaryOpen] = useState(false)
+      const [railAuto, setRailAuto] = useState(false)
+      const [promoteMenu, setPromoteMenu] = useState(false)
+      const [projectForm, setProjectForm] = useState(null)
+      const [creatingProject, setCreatingProject] = useState(false)
       const abortRef = useRef(null)
+      const rootRef = useRef(null)
       const scrollRef = useRef(null)
       const commitRenameRef = useRef('')
       const sendRef = useRef(null)
@@ -631,6 +725,7 @@ body[data-ds-dark-theme] .orch-msg[data-role="assistant"] .orch-bubble { border-
             models: data.models ?? [],
             defaults: data.defaults ?? { provider: '', model: '' },
             limits: data.limits ?? {},
+            paths: data.paths ?? {},
           })
           return data
         } catch (cause) {
@@ -684,7 +779,25 @@ body[data-ds-dark-theme] .orch-msg[data-role="assistant"] .orch-bubble { border-
       /** A pending compaction confirmation never follows the user to another thread. */
       useEffect(() => {
         setConfirmCompact(false)
+        setPromoteMenu(false)
+        setProjectForm(null)
       }, [thread?.id, ui.mode])
+
+      /**
+       * Collapse the Idea rail before it squeezes the transcript: the right
+       * sidebar can be dragged down to about 300px, where a 200px rail would
+       * leave no usable chat column.
+       */
+      useEffect(() => {
+        const node = rootRef.current
+        if (node === null || typeof ResizeObserver === 'undefined') return undefined
+        const observer = new ResizeObserver((entries) => {
+          const width = entries[0]?.contentRect?.width ?? node.clientWidth
+          setRailAuto(width > 0 && width < 420)
+        })
+        observer.observe(node)
+        return () => observer.disconnect()
+      }, [])
 
       /**
        * Keep keyboard focus on the Stop control after Send swaps itself out, and
@@ -707,6 +820,7 @@ body[data-ds-dark-theme] .orch-msg[data-role="assistant"] .orch-bubble { border-
           models: data.models ?? [],
           defaults: data.defaults ?? { provider: '', model: '' },
           limits: data.limits ?? {},
+          paths: data.paths ?? {},
         })
         return data
       }, [sessionId])
@@ -765,18 +879,14 @@ body[data-ds-dark-theme] .orch-msg[data-role="assistant"] .orch-bubble { border-
         }
       }, [thread])
 
-      /** Send the drafted prompt and stream the answer into the thread that sent it. */
-      const onSend = useCallback(async () => {
-        if (thread === null || streaming) return
-        if ((thread.provider ?? '') === '' || (thread.model ?? '') === '') {
-          setError(translate('header.pickModel'))
-          return
-        }
-        const text = draft.trim()
-        if (text === '') return
-        const sentThreadId = thread.id
+      /**
+       * Stream one turn and fold its frames into the visible thread.
+       * @param request - Host operation payload.
+       * @param options - addressed thread, text to restore on failure, and whether restoring is wanted.
+       */
+      const runTurn = useCallback(async (request, options) => {
+        const sentThreadId = options.sentThreadId
         focusStopRef.current = typeof document !== 'undefined' && document.activeElement === sendRef.current
-        setDraft('')
         setError('')
         setNote('')
         setLive('')
@@ -786,8 +896,12 @@ body[data-ds-dark-theme] .orch-msg[data-role="assistant"] .orch-bubble { border-
         abortRef.current = controller
         /** Apply a frame only while the thread that opened the stream is still the one addressed. */
         const keep = (frame) => frame !== undefined && frame.thread !== undefined && frame.thread.id === sentThreadId
+        const restoreDraft = () => {
+          if (options.restoreDraft !== true || typeof options.text !== 'string') return
+          setDraft(current => (current === '' ? options.text : current))
+        }
         try {
-          await stream({ op: 'send', threadId: sentThreadId, text, sessionId }, {
+          await stream(request, {
             onAccepted: (frame) => {
               if (keep(frame) === false) return
               setThread(current => (current !== null && current.id === sentThreadId ? frame.thread : current))
@@ -805,14 +919,14 @@ body[data-ds-dark-theme] .orch-msg[data-role="assistant"] .orch-bubble { border-
               setLive('')
               setActivity('')
               // Give the text back so a failed request is never a lost prompt.
-              setDraft(current => (current === '' ? text : current))
+              restoreDraft()
             },
           }, controller.signal)
         } catch (cause) {
           const aborted = cause instanceof Error && cause.name === 'AbortError'
           if (!aborted) {
             setError(failureText(cause, translate))
-            setDraft(current => (current === '' ? text : current))
+            restoreDraft()
           }
           // A stopped answer still lands on the Host as a partial message; give
           // the writer a moment to finish before re-reading it.
@@ -830,7 +944,54 @@ body[data-ds-dark-theme] .orch-msg[data-role="assistant"] .orch-bubble { border-
           setLive('')
           setActivity('')
         }
-      }, [draft, sessionId, streaming, thread, translate])
+      }, [translate])
+
+      /**
+       * Send one prompt into the visible thread.
+       * @param rawText - prompt text.
+       * @param options - draft handling for quick actions that do not use the composer.
+       */
+      const submitText = useCallback(async (rawText, options = {}) => {
+        if (thread === null || streaming) return
+        if ((thread.provider ?? '') === '' || (thread.model ?? '') === '') {
+          setError(translate('header.pickModel'))
+          return
+        }
+        const text = String(rawText ?? '').trim()
+        if (text === '') return
+        if (options.clearDraft !== false) setDraft('')
+        await runTurn({ op: 'send', threadId: thread.id, text, sessionId }, {
+          sentThreadId: thread.id,
+          text,
+          restoreDraft: options.restoreDraft !== false,
+        })
+      }, [runTurn, sessionId, streaming, thread, translate])
+
+      /** Send the composer draft. */
+      const onSend = useCallback(() => { void submitText(draft) }, [draft, submitText])
+
+      /** Ask for a one-click project and session status report. */
+      const onQuickStatus = useCallback(() => {
+        void submitText(translate('quick.statusPrompt'), { clearDraft: false, restoreDraft: false })
+      }, [submitText, translate])
+
+      /** Re-run the last prompt, dropping the answer it replaces. */
+      const onRegenerate = useCallback(async () => {
+        if (thread === null || streaming) return
+        await runTurn({ op: 'regenerate', threadId: thread.id, sessionId }, {
+          sentThreadId: thread.id,
+          restoreDraft: false,
+        })
+      }, [runTurn, sessionId, streaming, thread])
+
+      /** The error banner's Retry: re-run the failed prompt in place. */
+      const onRetry = useCallback(() => {
+        if (thread === null) {
+          void bootstrap()
+          return
+        }
+        void onRegenerate()
+      }, [bootstrap, onRegenerate, thread])
 
       const onStop = useCallback(() => {
         abortRef.current?.abort()
@@ -911,8 +1072,68 @@ body[data-ds-dark-theme] .orch-msg[data-role="assistant"] .orch-bubble { border-
         }
       }, [setPresentation, thread])
 
+      /** Slug suggested for a new project folder, mirroring the Host normalizer. */
+      const onOpenProjectForm = useCallback(() => {
+        const raw = String(thread?.title ?? '').trim().toLowerCase()
+        const slug = raw
+          .replace(/[^a-z0-9._-]+/g, '-')
+          .replace(/^[-._]+|[-._]+$/g, '')
+          .slice(0, 60)
+        setProjectForm({
+          parent: boot?.paths?.projectsRoot ?? '',
+          name: slug === '' || slug === '.' || slug === '..' ? 'new-project' : slug,
+        })
+        setPromoteMenu(false)
+        setError('')
+      }, [boot, thread])
+
+      /** Create a project folder, register it, and carry the Idea thread into it. */
+      const onCreateProject = useCallback(async () => {
+        if (thread === null || projectForm === null || creatingProject) return
+        setCreatingProject(true)
+        setError('')
+        try {
+          const data = await call({
+            op: 'createWorkspace',
+            threadId: thread.id,
+            parent: projectForm.parent,
+            name: projectForm.name,
+          })
+          if (data.ok === false) {
+            setError(data.error ?? 'could not create the workspace')
+            return
+          }
+          setProjectForm(null)
+          setBoot(previous => previous === null ? previous : {
+            ...previous,
+            workspace: data.workspace === undefined
+              ? previous.workspace
+              : { key: data.workspace.path, path: data.workspace.path, name: data.workspace.title },
+            workspaceThread: data.thread ?? previous.workspaceThread,
+            ideaThreads: data.ideaThreads ?? previous.ideaThreads,
+          })
+          setPresentation({ mode: 'workspace' })
+          setThread(data.thread ?? null)
+          setNote(translate('note.workspaceCreated'))
+          // Opening the fresh session is best-effort: the workspace is already
+          // registered, so the left sidebar can always open it.
+          if (data.workspace?.id !== undefined && data.workspace?.id !== null) {
+            try {
+              await openWorkspace(data.workspace.id)
+            } catch {
+              /* the workspace exists even when the client cannot navigate to it */
+            }
+          }
+        } catch (cause) {
+          setError(failureText(cause, translate))
+        } finally {
+          setCreatingProject(false)
+        }
+      }, [boot, creatingProject, openWorkspace, projectForm, setPresentation, thread, translate])
+
       /** Summarize the Idea thread and inject it into the workspace thread. */
       const onPromote = useCallback(async () => {
+        setPromoteMenu(false)
         if (thread === null || busy !== '') return
         setBusy('promote')
         setError('')
@@ -1002,6 +1223,9 @@ body[data-ds-dark-theme] .orch-msg[data-role="assistant"] .orch-bubble { border-
       const messages = thread?.messages ?? []
       const hasSelection = modelValue !== '' && modelValue !== '\u0000'
       const canSend = hasSelection && streaming === false && loading === false
+      const lastAssistantId = [...messages].reverse().find(message => message.role === 'assistant')?.id
+      const railCollapsed = railAuto || ui.railOpen === false
+      const canCreateWorkspace = projectForm !== null && projectForm.name.trim() !== '' && projectForm.parent.trim() !== ''
 
       const header = h('div', { className: 'orch-head' },
         h('div', { className: 'orch-head-row' },
@@ -1027,11 +1251,16 @@ body[data-ds-dark-theme] .orch-msg[data-role="assistant"] .orch-bubble { border-
             ? h('button', {
               type: 'button',
               className: 'orch-icon-btn',
-              'data-active': ui.drawerOpen ? 'true' : 'false',
-              title: ui.drawerOpen ? translate('action.drawerHide') : translate('action.drawer'),
-              'aria-label': ui.drawerOpen ? translate('action.drawerHide') : translate('action.drawer'),
-              'aria-expanded': ui.drawerOpen,
-              onClick: () => setPresentation({ drawerOpen: !ui.drawerOpen }),
+              'data-active': railCollapsed ? 'false' : 'true',
+              disabled: railAuto,
+              title: railAuto
+                ? translate('rail.narrow')
+                : railCollapsed ? translate('rail.show') : translate('rail.hide'),
+              'aria-label': railAuto
+                ? translate('rail.narrow')
+                : railCollapsed ? translate('rail.show') : translate('rail.hide'),
+              'aria-expanded': railCollapsed === false,
+              onClick: () => setPresentation({ railOpen: railCollapsed }),
             }, h(MiniIcon, { name: 'drawer' }))
             : null),
         h('div', { className: 'orch-sub' },
@@ -1064,88 +1293,201 @@ body[data-ds-dark-theme] .orch-msg[data-role="assistant"] .orch-bubble { border-
               type: 'button',
               className: 'orch-btn',
               'data-tone': 'accent',
-              disabled: thread === null || busy !== '' || streaming || boot?.workspace === null,
+              'aria-haspopup': 'menu',
+              'aria-expanded': promoteMenu,
+              disabled: thread === null || busy !== '' || streaming,
               title: translate('action.promote'),
-              onClick: onPromote,
+              onClick: () => setPromoteMenu(value => !value),
             }, busy === 'promote' ? translate('action.promoteBusy') : translate('action.promote'))
             : null))
 
-      const drawer = ui.mode === 'idea' && ui.drawerOpen
-        ? h('div', { className: 'orch-drawer', role: 'list', 'aria-label': translate('mode.idea') },
-          h('div', { className: 'orch-drawer-head' },
-            h('span', { className: 'orch-drawer-label' }, translate('mode.idea')),
-            h('button', { type: 'button', className: 'orch-btn', disabled: busy !== '', onClick: onNewIdea },
-              h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: '4px' } },
-                h(MiniIcon, { name: 'plus' }), translate('action.newIdea')))),
-          ideaThreads.length === 0
-            ? h('div', { className: 'orch-empty-drawer' }, translate('empty.drawer'))
-            : ideaThreads.map(entry => h('div', {
-              key: entry.id,
-              className: 'orch-row',
-              'data-active': thread !== null && thread.id === entry.id ? 'true' : 'false',
-              role: 'listitem',
-            },
-            editingId === entry.id
-              ? h('input', {
-                className: 'orch-rename',
-                value: editingTitle,
-                autoFocus: true,
-                'aria-label': translate('action.rename'),
-                onChange: event => setEditingTitle(event.target.value),
-                onKeyDown: (event) => {
-                  if (event.key === 'Enter') { event.preventDefault(); void onCommitRename() }
-                  else if (event.key === 'Escape') { event.preventDefault(); setEditingId('') }
-                },
-                onBlur: () => { void onCommitRename() },
-              })
-              : h('button', {
-                type: 'button',
-                className: 'orch-row-title',
-                title: entry.title,
-                onClick: () => onPickIdea(entry.id),
-              }, entry.title),
-            editingId === entry.id
-              ? null
-              : h('span', { className: 'orch-row-meta' }, String(entry.messageCount ?? 0)),
-            h('span', { className: 'orch-row-actions' },
-              pendingDeleteId === entry.id
-                ? h(React.Fragment, null,
-                  h('button', {
-                    type: 'button',
-                    className: 'orch-btn',
-                    'data-tone': 'danger',
-                    onClick: (event) => { event.stopPropagation(); void onDelete(entry.id) },
-                  }, translate('action.confirmDelete')),
-                  h('button', {
-                    type: 'button',
-                    className: 'orch-btn',
-                    onClick: (event) => { event.stopPropagation(); setPendingDeleteId('') },
-                  }, translate('action.cancel')))
-                : h(React.Fragment, null,
-                  h('button', {
-                    type: 'button',
-                    className: 'orch-icon-btn',
-                    title: translate('action.rename'),
-                    'aria-label': translate('action.rename'),
-                    onClick: (event) => {
-                      event.stopPropagation()
-                      commitRenameRef.current = ''
-                      setPendingDeleteId('')
-                      setEditingTitle(entry.title)
-                      setEditingId(entry.id)
-                    },
-                  }, h(MiniIcon, { name: 'pencil' })),
-                  h('button', {
-                    type: 'button',
-                    className: 'orch-icon-btn',
-                    title: translate('action.delete'),
-                    'aria-label': translate('action.delete'),
-                    onClick: (event) => {
-                      event.stopPropagation()
-                      setPendingDeleteId(entry.id)
-                    },
-                  }, h(MiniIcon, { name: 'bin' })))))))
+      const railRow = (entry) => h('div', {
+        key: entry.id,
+        className: 'orch-rail-row',
+        'data-active': thread !== null && thread.id === entry.id ? 'true' : 'false',
+        'data-confirm': pendingDeleteId === entry.id ? 'true' : 'false',
+        role: 'listitem',
+      },
+      editingId === entry.id
+        ? h('input', {
+          className: 'orch-rename',
+          value: editingTitle,
+          autoFocus: true,
+          'aria-label': translate('action.rename'),
+          onChange: event => setEditingTitle(event.target.value),
+          onKeyDown: (event) => {
+            if (event.key === 'Enter') { event.preventDefault(); void onCommitRename() }
+            else if (event.key === 'Escape') { event.preventDefault(); setEditingId('') }
+          },
+          onBlur: () => { void onCommitRename() },
+        })
+        : h('button', {
+          type: 'button',
+          className: 'orch-rail-row-title',
+          title: entry.title,
+          onClick: () => onPickIdea(entry.id),
+        }, entry.title),
+      editingId === entry.id
+        ? null
+        : h('span', { className: 'orch-row-meta' }, String(entry.messageCount ?? 0)),
+      h('span', { className: 'orch-rail-row-actions' },
+        pendingDeleteId === entry.id
+          ? h(React.Fragment, null,
+            h('button', {
+              type: 'button',
+              className: 'orch-icon-btn',
+              title: translate('action.confirmDelete'),
+              'aria-label': translate('action.confirmDelete'),
+              'data-tone': 'danger',
+              onClick: (event) => { event.stopPropagation(); void onDelete(entry.id) },
+            }, h(MiniIcon, { name: 'check' })),
+            h('button', {
+              type: 'button',
+              className: 'orch-icon-btn',
+              title: translate('action.cancel'),
+              'aria-label': translate('action.cancel'),
+              onClick: (event) => { event.stopPropagation(); setPendingDeleteId('') },
+            }, h(MiniIcon, { name: 'close' })))
+          : h(React.Fragment, null,
+            h('button', {
+              type: 'button',
+              className: 'orch-icon-btn',
+              title: translate('action.rename'),
+              'aria-label': translate('action.rename'),
+              onClick: (event) => {
+                event.stopPropagation()
+                commitRenameRef.current = ''
+                setPendingDeleteId('')
+                setEditingTitle(entry.title)
+                setEditingId(entry.id)
+              },
+            }, h(MiniIcon, { name: 'pencil' })),
+            h('button', {
+              type: 'button',
+              className: 'orch-icon-btn',
+              title: translate('action.delete'),
+              'aria-label': translate('action.delete'),
+              onClick: (event) => {
+                event.stopPropagation()
+                setPendingDeleteId(entry.id)
+              },
+            }, h(MiniIcon, { name: 'bin' })))))
+
+      const rail = h('aside', {
+        className: 'orch-rail',
+        'data-collapsed': railCollapsed ? 'true' : 'false',
+        'aria-label': translate('rail.title'),
+      },
+      railCollapsed
+        ? h(React.Fragment, null,
+          h('div', { className: 'orch-rail-head' },
+            h('button', {
+              type: 'button',
+              className: 'orch-icon-btn',
+              title: translate('action.newIdea'),
+              'aria-label': translate('action.newIdea'),
+              disabled: busy !== '',
+              onClick: onNewIdea,
+            }, h(MiniIcon, { name: 'plus' })),
+            h('button', {
+              type: 'button',
+              className: 'orch-icon-btn',
+              title: translate('rail.show'),
+              'aria-label': translate('rail.show'),
+              'aria-expanded': false,
+              onClick: () => setPresentation({ railOpen: true }),
+            }, h(MiniIcon, { name: 'chevronLeft' }))),
+          h('div', { className: 'orch-rail-open' },
+            h('span', { className: 'orch-rail-vertical' }, translate('rail.title'))))
+        : h(React.Fragment, null,
+          h('div', { className: 'orch-rail-head' },
+            h('span', { className: 'orch-rail-title' }, translate('rail.title')),
+            h('button', {
+              type: 'button',
+              className: 'orch-icon-btn',
+              title: translate('action.newIdea'),
+              'aria-label': translate('action.newIdea'),
+              disabled: busy !== '',
+              onClick: onNewIdea,
+            }, h(MiniIcon, { name: 'plus' })),
+            h('button', {
+              type: 'button',
+              className: 'orch-icon-btn',
+              title: translate('rail.hide'),
+              'aria-label': translate('rail.hide'),
+              'aria-expanded': true,
+              onClick: () => setPresentation({ railOpen: false }),
+            }, h(MiniIcon, { name: 'chevronRight' }))),
+          h('div', { className: 'orch-rail-list', role: 'list' },
+            ideaThreads.length === 0
+              ? h('div', { className: 'orch-rail-empty' }, translate('rail.empty'))
+              : ideaThreads.map(railRow))))
+
+      const promoteMenuView = promoteMenu
+        ? h('div', { className: 'orch-menu', role: 'menu' },
+          h('button', {
+            type: 'button',
+            className: 'orch-menu-row',
+            role: 'menuitem',
+            disabled: boot?.workspace === null || boot?.workspace === undefined || thread === null || busy !== '',
+            onClick: () => { void onPromote() },
+          },
+          h('strong', null, translate('promote.append')),
+          h('span', null, boot?.workspace?.name ?? translate('promote.noWorkspace'))),
+          h('button', {
+            type: 'button',
+            className: 'orch-menu-row',
+            role: 'menuitem',
+            disabled: thread === null || busy !== '',
+            onClick: onOpenProjectForm,
+          },
+          h('strong', null, translate('promote.create')),
+          h('span', null, translate('promote.createHint'))))
         : null
+
+      const projectTarget = projectForm === null
+        ? ''
+        : `${projectForm.parent.replace(/[\\/]+$/, '')}/${projectForm.name.trim()}`
+
+      const projectFormView = projectForm === null
+        ? null
+        : h('div', { className: 'orch-project', role: 'group', 'aria-label': translate('promote.create') },
+          h('div', { className: 'orch-project-row' },
+            h('label', { className: 'orch-project-label', htmlFor: 'orch-project-parent' }, translate('project.parent')),
+            h('input', {
+              id: 'orch-project-parent',
+              value: projectForm.parent,
+              disabled: creatingProject,
+              onChange: event => setProjectForm(current => current === null ? current : { ...current, parent: event.target.value }),
+            })),
+          h('div', { className: 'orch-project-row' },
+            h('label', { className: 'orch-project-label', htmlFor: 'orch-project-name' }, translate('project.name')),
+            h('input', {
+              id: 'orch-project-name',
+              value: projectForm.name,
+              disabled: creatingProject,
+              onChange: event => setProjectForm(current => current === null ? current : { ...current, name: event.target.value }),
+              onKeyDown: (event) => {
+                if (event.key === 'Enter') { event.preventDefault(); void onCreateProject() }
+              },
+            })),
+          h('div', { className: 'orch-project-row' },
+            h('span', { className: 'orch-project-label' }, translate('project.target')),
+            h('span', { className: 'orch-project-target' }, projectTarget)),
+          h('div', { className: 'orch-project-row' },
+            h('button', {
+              type: 'button',
+              className: 'orch-btn',
+              'data-tone': 'accent',
+              disabled: canCreateWorkspace === false || creatingProject,
+              onClick: onCreateProject,
+            }, creatingProject ? translate('project.creating') : translate('project.create')),
+            h('button', {
+              type: 'button',
+              className: 'orch-btn',
+              disabled: creatingProject,
+              onClick: () => setProjectForm(null),
+            }, translate('project.cancel'))))
 
       const summaryBanner = typeof thread?.summary === 'string' && thread.summary.trim() !== ''
         ? h('div', { className: 'orch-summary' },
@@ -1169,8 +1511,10 @@ body[data-ds-dark-theme] .orch-msg[data-role="assistant"] .orch-bubble { border-
             h('button', {
               type: 'button',
               className: 'orch-btn',
-              onClick: () => { void bootstrap() },
+              onClick: onRetry,
             }, translate('error.retry'))),
+        promoteMenuView,
+        projectFormView,
         confirmCompact
           ? h('div', { className: 'orch-confirm', role: 'group' },
             h('span', { className: 'orch-confirm-text' }, translate('confirm.compact')),
@@ -1213,6 +1557,9 @@ body[data-ds-dark-theme] .orch-msg[data-role="assistant"] .orch-bubble { border-
               translate,
               copied: copiedId === message.id,
               copiedBlockKey,
+              isLastAssistant: message.id === lastAssistantId,
+              regenerating: streaming,
+              onRegenerate,
               canDispatch: ui.mode === 'workspace' && sessionId !== undefined && sessionId !== '',
               dispatching: dispatchingId === message.id,
               dispatched: dispatchedId === message.id,
@@ -1235,7 +1582,21 @@ body[data-ds-dark-theme] .orch-msg[data-role="assistant"] .orch-bubble { border-
             h('span', null, activity))
           : null)
 
+      const quickChip = ui.mode === 'workspace' && thread !== null
+        ? h('div', { className: 'orch-quick' },
+          h('button', {
+            type: 'button',
+            className: 'orch-chip',
+            disabled: canSend === false,
+            title: translate('quick.statusPrompt'),
+            onClick: onQuickStatus,
+          },
+          h(MiniIcon, { name: 'pulse' }),
+          translate('quick.status')))
+        : null
+
       const composer = h('div', { className: 'orch-composer' },
+        quickChip,
         h('textarea', {
           className: 'orch-input',
           value: draft,
@@ -1263,13 +1624,14 @@ body[data-ds-dark-theme] .orch-msg[data-role="assistant"] .orch-bubble { border-
               onClick: onSend,
             }, translate('action.send'))))
 
-      return h('div', { className: 'orch-root' },
+      const mainColumn = h('div', { className: 'orch-main' }, status, body, composer)
+
+      return h('div', { className: 'orch-root', ref: rootRef },
         h('style', null, CSS),
         header,
-        drawer,
-        status,
-        body,
-        composer)
+        ui.mode === 'idea'
+          ? h('div', { className: 'orch-split' }, mainColumn, rail)
+          : mainColumn)
     }
 
     /** The tab chip's content. */
@@ -1285,6 +1647,18 @@ body[data-ds-dark-theme] .orch-msg[data-role="assistant"] .orch-bubble { border-
      */
     function apply(ctx) {
       const translate = ctx.locale.bind(NS)
+      /**
+       * Open a Workspace through the shipped navigator, when the profile mounts it.
+       * @param workspaceId - the Workspace to open.
+       * @returns the navigator's promise.
+       */
+      const openWorkspace = (workspaceId) => {
+        const service = ctx.get('uiWorkspace')
+        if (service === undefined || typeof service.openWorkspace !== 'function') {
+          return Promise.reject(new Error('the workspace navigator is unavailable'))
+        }
+        return service.openWorkspace(workspaceId)
+      }
       const dictionaries = [[ 'en', EN ], [ 'zh', ZH ]]
       for (const [locale, dictionary] of dictionaries) {
         ctx.effect(() => ctx.locale.register(NS, locale, dictionary), `orchestrator: ${locale} dictionary`)
@@ -1307,7 +1681,7 @@ body[data-ds-dark-theme] .orch-msg[data-role="assistant"] .orch-bubble { border-
         name: 'sidebar.right.pane.tab',
         key: TAB_ID,
         locale: NS,
-        inject: sessionId => ({ sessionId, translate, remote: ctx.remote }),
+        inject: sessionId => ({ sessionId, translate, remote: ctx.remote, openWorkspace }),
       }, OrchestratorPanel)), 'orchestrator: tab body')
 
       ctx.effect(() => ctx.slots.inject('sidebar.right.pane.tab.title', () => ctx.slots.register({

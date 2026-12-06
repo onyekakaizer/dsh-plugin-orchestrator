@@ -64,11 +64,30 @@ through `sidebar.right.pane.tab`. Nothing in the shipped UI is replaced.
 ### Idea mode
 
 - Multi-thread brainstorming that is not tied to any workspace, so an idea can start before a
-  project folder exists.
-- A collapsible thread drawer inside the panel, with **New idea**, rename, and delete. The
-  drawer's collapsed state is remembered in `localStorage`.
-- **Promote to workspace**: summarize the idea into a project brief and inject it into the
-  workspace thread, switching the panel to Workspace mode.
+  project folder exists. Idea threads never advertise or execute project tools.
+- A collapsible list docked on the **right edge** of the panel, mirroring the left sidebar:
+  an `IDEAS` header with **New idea**, a scrollable row list with hover and active states,
+  inline rename (pencil) and delete. It collapses to a 40 px rail from the header toggle, and
+  collapses automatically below 420 px so the transcript keeps a usable column at the right
+  sidebar's 300 px minimum. The choice is remembered in `localStorage`.
+- **Promote to workspace** opens a two-option menu:
+  1. **Append to current workspace (`<name>`)** — summarizes the idea into a project brief and
+     appends it to that workspace's Orchestrator thread, then switches to Workspace mode.
+  2. **Create new project workspace…** — an inline form pre-filled with a slug derived from the
+     idea title and the default projects folder (`~/Documents`). Confirming creates the folder,
+     registers it as a Workspace, opens a session there, and moves the idea thread into that
+     workspace's Orchestrator thread, history included.
+     The parent must already exist, an existing target must be empty, and the target may not sit
+     inside a registered workspace, so no user repository is touched.
+
+### Turn controls
+
+- **Retry** on the error banner re-runs the failed prompt in place: the user message is never
+  duplicated, because the Host reuses the stored prompt.
+- **Regenerate** on the latest answer re-runs it with the current model (useful right after
+  switching models); the replaced answer is dropped from the transcript.
+- **Project & session status** above the composer sends one read-only inspection prompt that
+  checks git state, recent commits, structure and active sessions.
 
 ## Install
 
@@ -115,7 +134,8 @@ The Orchestrator can read the workspace but cannot read outside it, and it never
 ## Data and model calls
 
 - Threads live in `<DSH_HOME>/orchestrator/threads.v1.json` (`DSH_HOME` defaults to `~/.dsh`).
-  Writes are atomic and serialized.
+  Writes are atomic and serialized. Deleting that one file resets both modes without touching
+  anything else; no workspace folder is ever written to.
 - The panel's header state lives in `localStorage` under `dsh.orchestrator.ui.v1`.
 - Every request goes through the profile's `ctx.llm` service with the provider and model you
   picked; the plugin never talks to a provider directly and never stores credentials.
@@ -176,7 +196,8 @@ scripts/cli.mjs       the verify command
 - The panel's tools are read-only. Applying a change is the worker session's job, which is what
   **Send to left session** is for.
 - Idea-mode threads have no tools and no workspace root; switch to Workspace mode for a project
-  to let the Orchestrator inspect it.
+  to let the Orchestrator inspect it. **Promote to workspace** is the supported way to give an
+  idea a project.
 - Compaction and promotion make one extra model request each.
 - An answer stopped with **Stop** keeps whatever text arrived and is marked *stopped* in the transcript.
 - Threads are local to this machine and are not synchronized between devices.
