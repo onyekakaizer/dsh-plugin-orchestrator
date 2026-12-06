@@ -37,10 +37,16 @@ const GIT_COMMANDS = ['status', 'diff', 'log', 'show', 'rev-parse', 'ls-files']
 const MAX_TOOL_ROUNDS = 4
 /** Tool calls allowed across one turn. */
 const MAX_TOOL_CALLS = 10
-/** Automatic continuations of an onboarding turn that stalled on a preamble. */
-const MAX_ONBOARDING_CONTINUATIONS = 2
-/** A preamble at or under this length is treated as a stall, not an answer. */
-const ONBOARDING_PREAMBLE_MAX_CHARS = 480
+/** Automatic continuations of any turn that stalled on a preamble. */
+const MAX_TURN_CONTINUATIONS = 2
+/** A reply at or under this length may still be an announcement, not an answer. */
+const TURN_PREAMBLE_MAX_CHARS = 480
+/** Announcement phrases that promise work instead of doing it. */
+const PREAMBLE_PATTERNS = [
+  /^(?:sure|certainly|okay|ok|alright|got it|understood|sounds good)\b[^.!?\n]{0,80}\b(?:let me|i(?:'ll| will)|starting|first|check|look|inspect|read|search|locate)\b/i,
+  /\b(?:let me|let's|i(?:'ll| will| am going to|'m going to)|first(?:ly)?,?\s*i(?:'ll| will| am going to|'m going to))\b[^.!?\n]{0,100}\b(?:check|look|inspect|read|search|find|locate|examine|review|scan|explore|investigate|start|begin|open|dig)\b/i,
+  /\b(?:starting|beginning|i(?:'ll| will)? ?start)\b[^.!?\n]{0,80}\b(?:onboarding|inspection|review|analysis|by)\b/i,
+]
 /** The visible user line that opens an onboarding turn. */
 const ONBOARDING_USER_TEXT = 'Onboarding: brief me on this project.'
 /** Headings an onboarding briefing must answer. */
@@ -1023,6 +1029,7 @@ function systemPrompt(input) {
           `You have read-only project inspection tools scoped to that workspace root, and you can and SHOULD use them yourself: ${tools.join(', ')}.`,
           'Whenever the user asks about project status, repository structure, architecture, a bug, code review, recent changes, or "what is in this project", inspect the files and git state directly and answer from what you observed.',
           'Do not ask the user to paste results, and do not answer from the session title alone. Look first, then answer.',
+          'Never end a turn on an announcement such as "I will inspect the files", "Let me check", or "First, I\'ll locate the entry points": make the tool calls in the same turn, read the results, then answer. The harness automatically continues a turn that stops on such a preamble.',
           'Your tools are strictly read-only: they can list, read, search, and inspect git history. They cannot write, edit, delete, stage, commit, or run shell commands.',
           'Only draft an instruction for the left worker session when the user wants changes executed, code written, or a mutating command run. Then say what the change is and offer the draft, because "Send to left session" dispatches it there.',
         ].join('\n')
@@ -1485,14 +1492,16 @@ async function runOrchestratorTurn(input) {
   let failure
   let toolCalls = 0
   let continuations = 0
-  // A stalled onboarding continuation spends one extra model round, so the
-  // budget grows in step instead of being consumed by the preamble.
+  let round = 0
+  // A stalled continuation spends one extra model round, so the budget grows in
+  // step instead of being consumed by the preamble.
   let roundsBudget = MAX_TOOL_ROUNDS
-  // Text emitted before an automatic onboarding continuation; dropped from the
-  // final answer when the continuation actually produces the briefing.
+  // Text emitted before automatic continuations; dropped from the final answer
+  // once a continuation actually produces the response.
   let stripPrefixLength = 0
 
-  for (let round = 1; round <= roundsBudget; round += 1) {
+  while (round < roundsBudget) {
+    round += 1
     let roundText = ''
     const calls = []
     let finish
@@ -1529,21 +1538,25 @@ async function runOrchestratorTurn(input) {
       break
     }
     if (calls.length === 0 || toolsEnabled === false) {
-      if (onboarding
-        && continuations < MAX_ONBOARDING_CONTINUATIONS
-        && needsOnboardingContinuation(text, toolCalls)) {
+      // Every tool-capable turn, typed or button-initiated, gets the same guard:
+      // a stop with no tool call and only a preamble is continued instead of
+      // being shown as the final answer.
+      if (toolsEnabled
+        && continuations < MAX_TURN_CONTINUATIONS
+        && needsTurnContinuation({ text, roundText, toolCalls, onboarding })) {
         continuations += 1
         roundsBudget += 1
-        if (stripPrefixLength === 0) stripPrefixLength = text.length
+        // Drop every preamble produced so far once a continuation lands.
+        stripPrefixLength = text.length
         if (roundText.trim() !== '') {
           working.push({ role: 'assistant', content: [{ type: 'text', text: roundText }] })
         }
-        working.push({ role: 'user', content: [{ type: 'text', text: onboardingCorrection(toolNames) }] })
+        working.push({ role: 'user', content: [{ type: 'text', text: continuationNudge(toolNames, onboarding) }] })
         // The Client keeps its spinner running on this frame; the user sees the
         // turn as still working instead of a one-line answer that did nothing.
         emit({
           type: 'retry',
-          reason: 'onboarding-preamble',
+          reason: onboarding ? 'onboarding-preamble' : 'preamble',
           attempt: continuations,
         })
         continue
@@ -1586,9 +1599,11 @@ async function runOrchestratorTurn(input) {
   }
 
   let answer = text
-  if (stripPrefixLength > 0 && onboardingSectionsAnswered(text) >= ONBOARDING_SECTIONS.length) {
+  if (stripPrefixLength > 0) {
     const candidate = text.slice(stripPrefixLength).trimStart()
-    if (candidate.trim() !== '') answer = candidate
+    // Keep the earlier text only when the continuation also produced nothing
+    // but an announcement; any real continuation answer replaces it.
+    if (candidate.trim() !== '' && looksLikePreamble(candidate) === false) answer = candidate
   }
   return { text: answer, failure, toolCalls, continuations }
 }
@@ -1624,39 +1639,63 @@ function onboardingInstruction(workspace, tools) {
 }
 
 /**
- * The corrective message appended when onboarding stalls on a preamble.
+ * The silent nudge appended when a turn stalls on an announcement.
  * @param tools - model-facing inspection tool names.
+ * @param onboarding - whether this is the opening briefing turn.
  * @returns the continuation instruction.
  */
-function onboardingCorrection(tools) {
+function continuationNudge(tools, onboarding) {
   return [
-    'Your previous message stopped before reading any file, so the onboarding briefing is incomplete.',
-    'Do not restate the request and do not describe what you are about to do. Call the file-reading tools now.',
+    'Proceed immediately—invoke the read/search tools now and complete the full response.',
+    'Do not announce, restate, or describe what you are about to do; make the tool calls in this turn.',
     tools.length > 0
-      ? `Call one of ${tools.join(', ')} — start with glob or git status, then read the manifest and the entry points.`
+      ? `Available tools: ${tools.join(', ')} — start with glob or git status, then read the files you found.`
       : '',
-    'When you answer, include all five headings: ## Overview, ## Structure, ## Entry points, ## How to run, ## Next step.',
+    onboarding
+      ? 'Finish with all five headings: ## Overview, ## Structure, ## Entry points, ## How to run, ## Next step.'
+      : 'Then answer the original request in full, grounded in what you read.',
   ].filter(line => line !== '').join('\n')
 }
 
 /**
- * Whether an onboarding turn stopped before doing the work.
+ * Whether a turn stopped before doing the work.
  *
- * Fires only when no tool ran and the reply is either a brief preamble or is
- * missing most of the required briefing sections. A tool-grounded answer is
- * always accepted, and so is an answer that already carries every section.
- * @param text - accumulated answer text.
- * @param toolCalls - inspection calls executed so far.
+ * A turn is continued only when no tool ran and the latest round is a short
+ * announcement such as "Starting onboarding…", "I will locate…" or "Let me
+ * check…". Onboarding turns additionally require the briefing sections: a
+ * short answer without them, or one missing most of them, also counts as a
+ * stall. A tool-grounded turn and a substantive answer are always accepted.
+ * @param input - accumulated text, latest round text, tool count and mode.
  * @returns whether to continue the turn automatically.
  */
-function needsOnboardingContinuation(text, toolCalls) {
+function needsTurnContinuation(input) {
+  const { text, roundText, toolCalls, onboarding } = input
   if (toolCalls > 0) return false
+  const latest = String(roundText ?? '').trim()
+  const all = String(text ?? '').trim()
+  if (all === '') return true
+  if (onboarding) {
+    const answered = onboardingSectionsAnswered(all)
+    if (answered >= ONBOARDING_SECTIONS.length) return false
+    return looksLikePreamble(latest)
+      || all.length <= TURN_PREAMBLE_MAX_CHARS
+      || answered < Math.ceil(ONBOARDING_SECTIONS.length / 2)
+  }
+  // A typed/button turn is only retried when the reply it just finished is an
+  // announcement, never when it is a real (even short) answer.
+  return looksLikePreamble(latest)
+}
+
+/**
+ * Whether a reply reads as an announcement of future work.
+ * @param text - one round's reply.
+ * @returns whether it is a short preamble.
+ */
+function looksLikePreamble(text) {
   const trimmed = String(text ?? '').trim()
   if (trimmed === '') return true
-  const answered = onboardingSectionsAnswered(trimmed)
-  if (answered >= ONBOARDING_SECTIONS.length) return false
-  return trimmed.length <= ONBOARDING_PREAMBLE_MAX_CHARS
-    || answered < Math.ceil(ONBOARDING_SECTIONS.length / 2)
+  if (trimmed.length > TURN_PREAMBLE_MAX_CHARS) return false
+  return PREAMBLE_PATTERNS.some(pattern => pattern.test(trimmed))
 }
 
 /**

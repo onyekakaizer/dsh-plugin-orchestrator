@@ -8,8 +8,9 @@
  *    whose services are stubs, and driven through its HTTP handler. This covers
  *    workspace resolution (live Session, session catalog, mounted hint), the
  *    per-workspace right-pane state including persistence across a restart, and
- *    the onboarding turn: its tool-first prompt, its automatic continuation of a
- *    preamble-only stop, and the cases that must not continue.
+ *    the shared tool/turn loop: onboarding's tool-first prompt, the automatic
+ *    continuation of a preamble-only stop on both an onboarding turn and a typed
+ *    `send`, the tool result round-trip, and the cases that must not continue.
  * 2. **Client controller** — the real `client.js` is loaded through a
  *    `window.__ModuleLoader__` stub and `apply()` is run against a fake sidebar
  *    controller. No React render happens; this tests the watcher that restores
@@ -391,6 +392,14 @@ await test('attachments are optional and absent by default', async () => {
   assert(userMessage.attachments === undefined, 'a message without files recorded attachments')
 })
 
+await test('a short typed answer is not mistaken for a stalled preamble', async () => {
+  attachmentRequests.length = 0
+  const { frames } = await attachHost.post({ op: 'send', threadId: attachThread, text: 'can you see them?', sessionId: 'session-a1' })
+  assert(attachmentRequests.length === 1, `a short answer was retried, saw ${attachmentRequests.length} requests`)
+  assert(frames.every(frame => frame.type !== 'retry'), 'a short real answer produced a retry frame')
+  assert(frames.some(frame => frame.type === 'done'), 'the short answer did not complete')
+})
+
 await test('oversized and malformed attachments are refused', async () => {
   const huge = Buffer.alloc(4 * 1024 * 1024 + 1).toString('base64')
   const tooBig = await attachHost.post({
@@ -642,6 +651,74 @@ try {
     assert(frames.some(frame => frame.type === 'tool'), 'the inspection call never ran')
     assert(frames.every(frame => frame.type !== 'retry'), 'a tool-grounded turn was retried')
     assert(toolRequests.length === 2, `expected the tool round plus the answer, saw ${toolRequests.length}`)
+    process.env.DSH_HOME = onboardHome
+  })
+
+  await test('a typed prompt that stalls on a preamble auto-continues, runs tools, and completes', async () => {
+    const typedRequests = []
+    const typedHome = join(home, 'typed-store')
+    await mkdir(typedHome, { recursive: true })
+    process.env.DSH_HOME = typedHome
+    const typedPreamble = "I'll locate the project files and check the structure."
+    const typedAnswer = 'The project contains one README.md file. It is a small test workspace.'
+    const typedLlm = {
+      listProviders: () => [{ id: 'demo', name: 'Demo' }],
+      listModels: async () => [{ id: 'demo-1', name: 'Demo One' }],
+      stream: async function* (options) {
+        typedRequests.push({
+          system: options.system,
+          tools: (options.tools ?? []).map(spec => spec.name),
+          hasToolResult: (options.messages ?? []).some(message => message.role === 'tool'),
+          lastUser: [...(options.messages ?? [])]
+            .reverse()
+            .find(message => message.role === 'user')
+            ?.content?.find(block => block.type === 'text')?.text ?? '',
+        })
+        if (typedRequests.length === 1) {
+          yield { type: 'text-delta', index: 0, text: typedPreamble }
+          yield { type: 'finish', reason: { kind: 'stop' } }
+          return
+        }
+        if (typedRequests.length === 2) {
+          yield {
+            type: 'block-end',
+            block: { type: 'tool-call', id: 'call-typed', name: 'read', arguments: '{"file_path":"README.md"}' },
+          }
+          yield { type: 'finish', reason: { kind: 'stop' } }
+          return
+        }
+        yield { type: 'text-delta', index: 0, text: typedAnswer }
+        yield { type: 'finish', reason: { kind: 'stop' } }
+      },
+    }
+    const typedHost = await mountHost(services, { cacheBust: '?typed=1', llm: typedLlm })
+    const booted = await typedHost.post({ op: 'bootstrap', sessionId: 'session-a1' })
+    const typedThread = booted.json.workspaceThread.id
+    const prompt = 'Inspect this project and tell me what is in it.'
+    const { frames } = await typedHost.post({ op: 'send', threadId: typedThread, text: prompt, sessionId: 'session-a1' })
+
+    const retry = frames.find(frame => frame.type === 'retry')
+    assert(retry !== undefined, 'the stalled typed turn was not continued')
+    assert(retry.reason === 'preamble', `unexpected retry reason: ${retry.reason}`)
+    assert(typedRequests.length === 3, `expected preamble, tool round and answer, saw ${typedRequests.length} requests`)
+    assert(typedRequests.every(request => request.tools.includes('read')), 'a typed model round lost the read tool')
+    assert(typedRequests.every(request => request.tools.includes('grep')), 'a typed model round lost the grep tool')
+    assert(typedRequests[0].system.includes('ONBOARDING TURN') === false, 'a typed turn was prompted as onboarding')
+    assert(typedRequests[2].hasToolResult === true, 'tool results were not fed back to the model')
+    assert(
+      typedRequests[1].lastUser.includes('Proceed immediately—invoke the read/search tools now and complete the full response.'),
+      `the silent nudge was not injected: ${typedRequests[1].lastUser.slice(0, 120)}`,
+    )
+
+    const tool = frames.find(frame => frame.type === 'tool')
+    assert(tool !== undefined, 'the continuation never invoked a tool')
+    assert(String(tool.label).includes('README.md'), `the wrong tool ran: ${tool.label}`)
+    const done = frames.find(frame => frame.type === 'done')
+    assert(done !== undefined, `the typed turn failed: ${JSON.stringify(frames.at(-1))}`)
+    const assistant = done.thread.messages.at(-1)
+    assert(assistant.text === typedAnswer, `the typed answer was not completed: ${assistant.text}`)
+    assert(assistant.text.includes(typedPreamble) === false, 'the stalled preamble survived into the final answer')
+    assert(done.thread.messages.some(message => message.role === 'user' && message.text === prompt), 'the typed prompt was not stored')
     process.env.DSH_HOME = onboardHome
   })
 } finally {

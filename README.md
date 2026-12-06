@@ -61,9 +61,14 @@ title bar inside the panel. Everything lives in the composer block at the bottom
   fails closed, and directory walks never follow symlinks.
 - **Automatic onboarding.** A fresh workspace thread opens with a project briefing instead of
   waiting for a first question. The prompt requires the model to call the file-reading tools
-  before writing; when it stops on a short "let me take a look" preamble without inspecting
-  anything or answering the required sections, the Host continues the turn automatically (up to
-  two times) and drops that preamble from the final answer.
+  before writing.
+- **No preamble-only stalls.** Every tool-capable workspace turn uses the same multi-step loop,
+  whether it is the automatic onboarding, a prompt typed into the composer, or a quick action.
+  The inspection tools are bound on each model request and their results are fed back until the
+  model answers. When a turn ends with zero tool calls and only a short announcement
+  ("Starting onboarding…", "I'll locate…", "Let me check…", "First, I'll…"), the Host silently
+  continues it up to twice, keeps the running spinner active, and strips the stalled preamble
+  from the final answer.
 - The selected model also sees lightweight project context each turn: the workspace name and
   root, the recent sessions in that workspace with their state, and the tail of the active
   session (secondary to the directory itself).
@@ -219,12 +224,12 @@ any right-Sidebar pane.
 
 ## Inspection limits
 
-A turn runs at most four model rounds (plus up to two automatic onboarding continuations) and
-ten tool calls, and each tool result reaches the
-model truncated to 9,000 characters. `read` opens files up to 2 MB and returns 2,000 lines by
-default (5,000 at most); `glob` returns 400 paths; `grep` returns 200 matches, scans files up to
-512 KB, and skips binary files. A directory walk visits at most 40,000 entries and 14 levels.
-The Orchestrator can read the workspace but cannot read outside it, and it never runs a shell.
+A turn runs at most four model rounds (plus up to two automatic preamble continuations) and
+ten tool calls, and each tool result reaches the model truncated to 9,000 characters. `read`
+opens files up to 2 MB and returns 2,000 lines by default (5,000 at most); `glob` returns
+400 paths; `grep` returns 200 matches, scans files up to 512 KB, and skips binary files.
+A directory walk visits at most 40,000 entries and 14 levels. The Orchestrator can read the
+workspace but cannot read outside it, and it never runs a shell.
 
 ## Data and model calls
 
