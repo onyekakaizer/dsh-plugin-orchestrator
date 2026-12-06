@@ -118,6 +118,30 @@ tab close or replacement, and deliberately not on collapse, Session switches, or
 `ctx.layout.openRightbar(track, fullscreen)` / `closeRightbar()` exist too, but they act on the
 whole column rather than one plugin's tab, so they are not used here.
 
+### Context-aware handoff
+
+Pushing a prompt into the worker session is routed by how full that session's context window
+already is:
+
+| Context | Route |
+| --- | --- |
+| below `contextThreshold` (default **70%**) | the prompt goes into the current session, keeping the codebase context the worker already loaded |
+| at or above the threshold, or unmeasurable | a **new session is created in the same workspace** and the prompt goes there, so the worker starts clean |
+| `newSession: true` / `newSession: false` | the caller's choice wins over the threshold |
+
+The reading comes from the profile's `ctx.tokenMeter.contextPressure(session)`
+(`pressureTokens / contextWindow`). `state.get` returns it as `sessionContext`
+(`{ percent, pressureTokens, contextWindow }`, `percent: null` when it cannot be measured) along
+with `contextThreshold`, and the Workspace footer shows it as `Demo project · 59% ctx`. The
+handoff tooltip carries the same number, and after a dispatch the status line says whether the
+prompt stayed (`Sent to the current session (59% ctx)`) or moved (`Started a fresh session in
+this workspace — the previous one was 82% full`).
+
+The dispatch response reports the decision: `{ routedTo: 'existing' | 'new', sessionId,
+previousSessionId, contextPercent, threshold, reason }`. New sessions are created through
+`ctx.sessionController.create({ workspaceId })` in the same workspace and prompted through
+`ctx.sessionController.prompt`, so they appear in the left sidebar like any other session.
+
 ### Turn controls
 
 - **Retry** on the error banner re-runs the failed prompt in place: the user message is never

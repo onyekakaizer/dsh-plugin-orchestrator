@@ -111,11 +111,27 @@ await mkdir(projectA, { recursive: true })
 await mkdir(projectB, { recursive: true })
 process.env.DSH_HOME = dshHome
 
+const dispatch = { created: [], prompts: [] }
+const live = new Map()
+const pressures = new Map()
 const services = {
-  sessions: { get: () => undefined, list: () => [] },
+  sessions: { get: id => live.get(id), list: () => [] },
+  tokenMeter: { contextPressure: session => pressures.get(session.id) ?? {} },
+  sessionController: {
+    async create(request) {
+      dispatch.created.push(request)
+      return { sessionId: `session-new-${dispatch.created.length}` }
+    },
+    async prompt(request) {
+      dispatch.prompts.push(request)
+      return { accepted: true }
+    },
+  },
   sessionTitle: { get: () => undefined },
   agentDefaultModel: { currentSelection: () => ({ provider: 'demo', model: 'demo-1' }) },
-  workspaceRegistry: { list: () => [] },
+  workspaceRegistry: {
+    list: () => [{ id: 'ws-alpha', path: realpathSync(projectA), title: 'alpha' }],
+  },
   // Only the catalog knows these Sessions yet, exactly like a cold launch.
   sessionQuery: {
     listSessions: async () => [
@@ -197,6 +213,104 @@ await test('the thread store keeps threads and workspace state side by side', as
   assert(stored.version === 1, 'the store generation changed unexpectedly')
   assert(typeof stored.threads === 'object', 'threads are missing from the store')
   assert(typeof stored.workspaceOpenState === 'object', 'workspaceOpenState is missing from the store')
+})
+
+/* --------------------------------------------------------- dispatch -- */
+
+/**
+ * Make one Session live with a chosen context reading.
+ * @param sessionId - Session to materialize.
+ * @param percent - how full its window is, or undefined for an unmeasurable one.
+ */
+function liveSession(sessionId, percent) {
+  live.set(sessionId, { id: sessionId, header: { id: sessionId, cwd: projectA } })
+  if (percent === undefined) pressures.delete(sessionId)
+  else pressures.set(sessionId, { pressureTokens: percent * 1_000, contextWindow: 100_000 })
+}
+
+await test('state.get exposes the active session context percentage', async () => {
+  liveSession('session-a1', 59)
+  const { json } = await host.post({ op: 'state.get', sessionId: 'session-a1' })
+  assert(json.sessionContext?.percent === 59, `unexpected context reading: ${JSON.stringify(json.sessionContext)}`)
+  assert(json.sessionContext?.contextWindow === 100_000, 'the context window was not reported')
+  assert(json.contextThreshold === 70, `unexpected threshold: ${json.contextThreshold}`)
+})
+
+await test('below the threshold the prompt stays in the current session', async () => {
+  liveSession('session-a1', 59)
+  dispatch.created.length = 0
+  dispatch.prompts.length = 0
+  const { json } = await host.post({ op: 'dispatch', sessionId: 'session-a1', text: 'fix the bug' })
+  assert(json.ok === true, `dispatch failed: ${json.error}`)
+  assert(json.routedTo === 'existing', `routed to ${json.routedTo}`)
+  assert(json.sessionId === 'session-a1', 'the current session was not the target')
+  assert(json.contextPercent === 59, `unexpected context percent: ${json.contextPercent}`)
+  assert(/below/.test(json.reason ?? ''), `reason did not explain the routing: ${json.reason}`)
+  assert(dispatch.created.length === 0, 'a new session was created below the threshold')
+  assert(dispatch.prompts.at(-1)?.sessionId === 'session-a1', 'the prompt did not reach the current session')
+})
+
+await test('at or above the threshold a fresh session in the workspace receives the prompt', async () => {
+  liveSession('session-a1', 82)
+  dispatch.created.length = 0
+  dispatch.prompts.length = 0
+  const { json } = await host.post({ op: 'dispatch', sessionId: 'session-a1', text: 'fix the bug' })
+  assert(json.ok === true, `dispatch failed: ${json.error}`)
+  assert(json.routedTo === 'new', `routed to ${json.routedTo}`)
+  assert(json.previousSessionId === 'session-a1', 'the original session was not reported')
+  assert(json.sessionId === 'session-new-1', `unexpected new session: ${json.sessionId}`)
+  assert(json.contextPercent === 82, `unexpected context percent: ${json.contextPercent}`)
+  assert(/threshold/.test(json.reason ?? ''), `reason did not mention the threshold: ${json.reason}`)
+  assert(dispatch.created[0]?.workspaceId === 'ws-alpha', 'the new session did not join the workspace')
+  assert(dispatch.prompts.at(-1)?.sessionId === 'session-new-1', 'the prompt did not reach the new session')
+})
+
+await test('newSession: false keeps a full session in place', async () => {
+  liveSession('session-a1', 91)
+  dispatch.created.length = 0
+  dispatch.prompts.length = 0
+  const { json } = await host.post({ op: 'dispatch', sessionId: 'session-a1', text: 'stay here', newSession: false })
+  assert(json.routedTo === 'existing', `an explicit override was ignored: ${json.routedTo}`)
+  assert(json.sessionId === 'session-a1', 'the forced target was not the current session')
+  assert(dispatch.created.length === 0, 'a session was created despite the override')
+})
+
+await test('newSession: true starts fresh even when the context is nearly empty', async () => {
+  liveSession('session-a1', 5)
+  dispatch.created.length = 0
+  dispatch.prompts.length = 0
+  const { json } = await host.post({ op: 'dispatch', sessionId: 'session-a1', text: 'start over', newSession: true })
+  assert(json.routedTo === 'new', `an explicit override was ignored: ${json.routedTo}`)
+  assert(json.sessionId === 'session-new-1', 'the forced new session was not the target')
+  assert(dispatch.created.length === 1, 'no session was created for the override')
+})
+
+await test('an unknown context routes to a fresh session', async () => {
+  liveSession('session-a1', undefined)
+  dispatch.created.length = 0
+  dispatch.prompts.length = 0
+  const { json } = await host.post({ op: 'dispatch', sessionId: 'session-a1', text: 'unknown usage' })
+  assert(json.routedTo === 'new', `unknown usage routed to ${json.routedTo}`)
+  assert(json.contextPercent === null, 'unknown usage reported a percentage')
+  assert(/unknown/.test(json.reason ?? ''), `reason did not say why: ${json.reason}`)
+})
+
+await test('without a workspace the prompt cannot be moved to a new session', async () => {
+  dispatch.created.length = 0
+  dispatch.prompts.length = 0
+  const { json } = await host.post({ op: 'dispatch', sessionId: 'session-nowhere', text: 'no workspace here' })
+  assert(json.routedTo === 'existing', `routed to ${json.routedTo}`)
+  assert(dispatch.created.length === 0, 'a session was created without a workspace')
+  assert(dispatch.prompts.at(-1)?.sessionId === 'session-nowhere', 'the prompt was not delivered to the named session')
+})
+
+await test('the threshold is configurable', async () => {
+  const strict = await mountHost(services, { cacheBust: '?threshold=50', config: { contextThreshold: 50 } })
+  liveSession('session-a2', 59)
+  dispatch.created.length = 0
+  const { json } = await strict.post({ op: 'dispatch', sessionId: 'session-a2', text: 'strict threshold' })
+  assert(json.threshold === 50, `the configured threshold was not applied: ${json.threshold}`)
+  assert(json.routedTo === 'new', 'a lower threshold did not force a fresh session')
 })
 
 await rm(home, { recursive: true, force: true })

@@ -29,7 +29,7 @@ const MAX_BODY_BYTES = 1_000_000
 /** Cap on a single stored message's length. */
 const MAX_MESSAGE_CHARS = 24_000
 /** Defaults merged under the bundle row's `config`. */
-const DEFAULT_CONFIG = { maxTokens: 1600, historyLimit: 30 }
+const DEFAULT_CONFIG = { maxTokens: 1600, historyLimit: 30, contextThreshold: 70 }
 
 /** Read-only subcommands of `git` the native inspection tool accepts. */
 const GIT_COMMANDS = ['status', 'diff', 'log', 'show', 'rev-parse', 'ls-files']
@@ -107,6 +107,8 @@ async function respond(ctx, log, store, running, config, req, res) {
     agentDefaultModel: ctx.get('agentDefaultModel'),
     workspaceRegistry: ctx.get('workspaceRegistry'),
     sessionQuery: ctx.get('sessionQuery'),
+    tokenMeter: ctx.get('tokenMeter'),
+    sessionController: ctx.get('sessionController'),
   }
 
   switch (op) {
@@ -129,6 +131,89 @@ async function respond(ctx, log, store, running, config, req, res) {
         limits: { maxTokens: config.maxTokens, historyLimit: config.historyLimit },
         paths: { projectsRoot: defaultProjectsRoot() },
         workspaceOpen: workspace === undefined ? false : store.isWorkspaceOpen(workspace.path),
+        sessionContext: contextUsage(services, body.sessionId ?? body.activeSessionId),
+        contextThreshold: clampInteger(config.contextThreshold, 1, 100, DEFAULT_CONFIG.contextThreshold),
+      })
+      return
+    }
+    case 'dispatch': {
+      const text = typeof body.text === 'string' ? body.text.trim().slice(0, MAX_MESSAGE_CHARS) : ''
+      if (text === '') {
+        sendJson(res, 400, { ok: false, error: 'empty prompt' })
+        return
+      }
+      const workspace = await resolveWorkspace(services, body.sessionId, body.activeSessionId)
+      const usage = contextUsage(services, body.sessionId)
+      const threshold = clampInteger(config.contextThreshold, 1, 100, DEFAULT_CONFIG.contextThreshold)
+      const forced = body.newSession === true ? 'new' : body.newSession === false ? 'existing' : 'auto'
+      const controller = services.sessionController
+      if (controller === undefined) {
+        sendJson(res, 503, { ok: false, error: 'the session controller is not mounted in this profile' })
+        return
+      }
+
+      let routedTo = 'existing'
+      let reason
+      if (forced === 'new') {
+        routedTo = 'new'
+        reason = 'a new session was requested'
+      } else if (forced === 'existing') {
+        routedTo = 'existing'
+        reason = 'the current session was requested'
+      } else if (usage === null || usage.percent === null) {
+        routedTo = workspace === undefined ? 'existing' : 'new'
+        reason = 'context usage is unknown'
+      } else if (usage.percent >= threshold) {
+        routedTo = 'new'
+        reason = `context is ${usage.percent}% full (threshold ${threshold}%)`
+      } else {
+        routedTo = 'existing'
+        reason = `context is ${usage.percent}% full (below ${threshold}%)`
+      }
+      // A fresh session needs somewhere to live; without a workspace the prompt
+      // stays in the current one and the reason says why.
+      if (routedTo === 'new' && workspace === undefined) {
+        routedTo = 'existing'
+        reason = 'no workspace is open to start a new session in'
+      }
+
+      let targetSessionId = typeof body.sessionId === 'string' ? body.sessionId : ''
+      try {
+        if (routedTo === 'new') {
+          const record = workspaceRecord(services, workspace.path)
+          const created = await controller.create(record === undefined
+            ? { cwd: workspace.path }
+            : { workspaceId: record.id })
+          targetSessionId = created.sessionId
+        }
+        await controller.prompt({
+          requestId: randomUUID(),
+          sessionId: targetSessionId,
+          mode: 'queue',
+          content: [{ type: 'text', text }],
+        }, new AbortController().signal)
+      } catch (error) {
+        sendJson(res, 200, {
+          ok: false,
+          routedTo,
+          sessionId: targetSessionId,
+          contextPercent: usage?.percent ?? null,
+          reason,
+          error: messageOf(error),
+        })
+        return
+      }
+      sendJson(res, 200, {
+        ok: true,
+        routedTo,
+        sessionId: targetSessionId,
+        previousSessionId: typeof body.sessionId === 'string' ? body.sessionId : null,
+        contextPercent: usage?.percent ?? null,
+        contextWindow: usage?.contextWindow ?? null,
+        pressureTokens: usage?.pressureTokens ?? null,
+        threshold,
+        reason,
+        workspaceId: workspace?.path ?? null,
       })
       return
     }
@@ -585,6 +670,51 @@ function resolveSessionSummary(services, sessionId) {
     title: title ?? 'Untitled session',
     cwd: firstString(session.header?.cwd),
   }
+}
+
+/* --------------------------------------------------------------- context -- */
+
+/**
+ * Read how full one Session's context window is.
+ *
+ * The token meter folds the Session's projections into `pressureTokens` and the
+ * model's `contextWindow`; either may be missing before the first request, which
+ * the caller treats as unknown rather than as empty.
+ * @param services - lazily read Host services.
+ * @param sessionId - Session to inspect.
+ * @returns the usage, with `percent` null when the window cannot be measured.
+ */
+function contextUsage(services, sessionId) {
+  const session = safeCall(() => services.sessions?.get(sessionId))
+  const meter = services.tokenMeter
+  if (session === undefined || session === null || meter === undefined) return null
+  const pressure = safeCall(() => meter.contextPressure(session)) ?? {}
+  const pressureTokens = typeof pressure.pressureTokens === 'number' && Number.isFinite(pressure.pressureTokens)
+    ? pressure.pressureTokens
+    : undefined
+  const contextWindow = typeof pressure.contextWindow === 'number' && Number.isFinite(pressure.contextWindow) && pressure.contextWindow > 0
+    ? pressure.contextWindow
+    : undefined
+  const percent = pressureTokens === undefined || contextWindow === undefined
+    ? null
+    : Math.max(0, Math.min(100, Math.round((pressureTokens / contextWindow) * 100)))
+  return {
+    percent,
+    ...(pressureTokens === undefined ? {} : { pressureTokens }),
+    ...(contextWindow === undefined ? {} : { contextWindow }),
+  }
+}
+
+/**
+ * The registered Workspace row for a canonical directory.
+ * @param services - lazily read Host services.
+ * @param workspacePath - canonical workspace directory.
+ * @returns the registry entry, or undefined when the directory is unregistered.
+ */
+function workspaceRecord(services, workspacePath) {
+  const list = safeCall(() => services.workspaceRegistry?.list()) ?? []
+  if (Array.isArray(list) === false) return undefined
+  return list.find(entry => safeRealpath(entry?.path ?? '') === workspacePath)
 }
 
 /* ------------------------------------------------------------- prompting -- */

@@ -60,6 +60,12 @@ window.__ModuleLoader__.load({
       'action.more': 'More actions',
       'compact.hint': 'Summarize and reset this thread',
       'footer.idea': 'Brainstorming',
+      'footer.context': '{percent}% ctx',
+      'note.dispatched': 'Sent to the current session ({percent}% ctx).',
+      'note.dispatchedPlain': 'Sent to the current session.',
+      'note.dispatchedNew': 'Started a fresh session in this workspace — the previous one was {percent}% full.',
+      'note.dispatchedNewPlain': 'Started a fresh session in this workspace.',
+      'action.dispatchHintCtx': 'Sends the drafted prompt. Current session context is {percent}% full.',
       'action.regenerateBusy': 'Regenerating…',
       'rail.title': 'Ideas',
       'rail.show': 'Show ideas',
@@ -135,6 +141,12 @@ window.__ModuleLoader__.load({
       'action.more': '更多操作',
       'compact.hint': '总结并重置此线程',
       'footer.idea': '头脑风暴',
+      'footer.context': '上下文 {percent}%',
+      'note.dispatched': '已发送到当前会话（上下文 {percent}%）。',
+      'note.dispatchedPlain': '已发送到当前会话。',
+      'note.dispatchedNew': '已在本工作区开启新会话 —— 原会话上下文已达 {percent}%。',
+      'note.dispatchedNewPlain': '已在本工作区开启新会话。',
+      'action.dispatchHintCtx': '发送草拟提示词。当前会话上下文已使用 {percent}%。',
       'action.regenerateBusy': '重新生成中…',
       'rail.title': '想法',
       'rail.show': '显示想法',
@@ -327,6 +339,8 @@ body[data-ds-dark-theme] .orch-msg[data-role="assistant"] .orch-bubble { border-
 .orch-foot-context { display:inline-flex; align-items:center; gap:6px; min-width:0; flex:1 1 auto; font-size:11px; color:var(--dsw-alias-label-tertiary); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .orch-foot-dot { flex:0 0 auto; width:6px; height:6px; border-radius:50%; background:var(--dsw-alias-brand-primary); opacity:.75; }
 .orch-foot-dot[data-mode="idea"] { background:var(--dsw-alias-state-business-primary); }
+.orch-foot-sep { color:var(--dsw-alias-label-tertiary); }
+.orch-foot-meta { flex:0 0 auto; color:var(--dsw-alias-label-tertiary); }
 .orch-foot-actions { display:flex; align-items:center; gap:6px; flex:0 0 auto; margin-left:auto; }
 .orch-input { width:100%; min-height:58px; max-height:150px; resize:vertical; font:inherit; font-size:13px; line-height:1.5; padding:8px 10px; border-radius:10px; border:1px solid var(--dsw-alias-border-l1); background:var(--dsw-alias-bg-layer-1); color:var(--dsw-alias-label-primary); }
 .orch-input::placeholder { color:var(--dsw-alias-label-tertiary); }
@@ -465,29 +479,6 @@ body[data-ds-dark-theme] .orch-msg[data-role="assistant"] .orch-bubble { border-
         }
       }
       if (buffer.trim() !== '') dispatch(buffer.trim())
-    }
-
-    /**
-     * Send text into a worker Session through the shipped Session Remote.
-     * @param remote - the Client Remote service.
-     * @param sessionId - target Session.
-     * @param text - prompt text.
-     */
-    async function dispatchToSession(remote, sessionId, text) {
-      const namespace = remote?.session
-      const prompt = namespace?.prompt
-      if (namespace === undefined || typeof prompt !== 'function') {
-        const error = new Error('the session prompt bridge is unavailable')
-        error.kind = 'session'
-        throw error
-      }
-      const result = await prompt.call(namespace, {
-        requestId: makeId(),
-        sessionId,
-        mode: 'queue',
-        content: [{ type: 'text', text }],
-      })
-      if (result?.ok !== true) throw new Error(result?.error?.message ?? 'prompt rejected')
     }
 
     /* ------------------------------------------------- presentation -- */
@@ -633,6 +624,7 @@ body[data-ds-dark-theme] .orch-msg[data-role="assistant"] .orch-bubble { border-
       const {
         message, translate, onDispatch, onCopy, onCopyBlock, copiedBlockKey,
         dispatching, dispatched, copied, canDispatch, isLastAssistant, onRegenerate, regenerating,
+        dispatchTitle,
       } = props
       return h('div', { className: 'orch-msg', 'data-role': message.role },
         h('div', { className: 'orch-bubble', 'data-streaming': 'false' }, renderBody(message.text, {
@@ -662,7 +654,7 @@ body[data-ds-dark-theme] .orch-msg[data-role="assistant"] .orch-bubble { border-
               type: 'button',
               className: 'orch-action',
               'data-state': dispatched ? 'done' : undefined,
-              title: translate('action.dispatchHint'),
+              title: dispatchTitle ?? translate('action.dispatchHint'),
               'aria-label': translate('action.dispatch'),
               'aria-busy': dispatching ? 'true' : undefined,
               disabled: dispatching,
@@ -690,7 +682,6 @@ body[data-ds-dark-theme] .orch-msg[data-role="assistant"] .orch-bubble { border-
      */
     function OrchestratorPanel(props) {
       const { sessionId, translate, openWorkspace, getActiveSessionId, markPaneOpen } = props
-      const remote = props.remote
       const [ui, setUi] = useState(readUi)
       const [boot, setBoot] = useState(null)
       const [thread, setThread] = useState(null)
@@ -769,6 +760,8 @@ body[data-ds-dark-theme] .orch-msg[data-role="assistant"] .orch-bubble { border-
             defaults: data.defaults ?? { provider: '', model: '' },
             limits: data.limits ?? {},
             paths: data.paths ?? {},
+            sessionContext: data.sessionContext ?? null,
+            contextThreshold: data.contextThreshold ?? 70,
           })
           return data
         } catch (cause) {
@@ -886,6 +879,8 @@ body[data-ds-dark-theme] .orch-msg[data-role="assistant"] .orch-bubble { border-
           defaults: data.defaults ?? { provider: '', model: '' },
           limits: data.limits ?? {},
           paths: data.paths ?? {},
+          sessionContext: data.sessionContext ?? null,
+          contextThreshold: data.contextThreshold ?? 70,
         })
         return data
       }, [sessionId])
@@ -1239,25 +1234,41 @@ body[data-ds-dark-theme] .orch-msg[data-role="assistant"] .orch-bubble { border-
         })
       }, [copyText])
 
-      /** Dispatch one orchestrator reply into the on-screen worker session. */
+      /**
+       * Dispatch one orchestrator reply to the workspace worker.
+       *
+       * The Host decides whether the prompt can stay in the current session or
+       * needs a fresh context window; a drafted prompt block is sent alone, so
+       * the worker receives the instruction without the surrounding commentary.
+       */
       const onDispatch = useCallback(async (messageId, text) => {
         if (sessionId === undefined || sessionId === '' || dispatchingId !== '') return
         setDispatchingId(messageId)
         setError('')
         setNote('')
         try {
-          // A drafted prompt block is the instruction; the prose around it is
-          // commentary for the user and would only dilute the worker prompt.
-          await dispatchToSession(remote, sessionId, draftedPrompt(text))
+          const data = await call({
+            op: 'dispatch',
+            sessionId,
+            activeSessionId: getActiveSessionId?.(),
+            text: draftedPrompt(text),
+          })
+          if (data.ok === false) throw new Error(data.error ?? 'the prompt was not accepted')
           setDispatchedId(messageId)
-          setNote(translate('note.dispatched'))
+          const percent = typeof data.contextPercent === 'number' ? data.contextPercent : null
+          const params = percent === null ? {} : { percent }
+          setNote(data.routedTo === 'new'
+            ? translate(percent === null ? 'note.dispatchedNewPlain' : 'note.dispatchedNew', params)
+            : translate(percent === null ? 'note.dispatchedPlain' : 'note.dispatched', params))
+          // The pushed prompt grows the worker's context; refresh the reading.
+          void bootstrap()
           globalThis.setTimeout(() => setDispatchedId(''), 2000)
         } catch (cause) {
           setError(failureText(cause, translate))
         } finally {
           setDispatchingId('')
         }
-      }, [dispatchingId, remote, sessionId, translate])
+      }, [bootstrap, dispatchingId, getActiveSessionId, sessionId, translate])
 
       const onComposerKeyDown = useCallback((event) => {
         if (event.key !== 'Enter' || event.shiftKey) return
@@ -1273,6 +1284,10 @@ body[data-ds-dark-theme] .orch-msg[data-role="assistant"] .orch-bubble { border-
       const messages = thread?.messages ?? []
       const canSend = hasSelection && streaming === false && loading === false
       const lastAssistantId = [...messages].reverse().find(message => message.role === 'assistant')?.id
+      const contextPercent = typeof boot?.sessionContext?.percent === 'number' ? boot.sessionContext.percent : null
+      const dispatchTitle = contextPercent === null
+        ? translate('action.dispatchHint')
+        : translate('action.dispatchHintCtx', { percent: contextPercent })
       const railCollapsed = railAuto || ui.railOpen === false
       const canCreateWorkspace = projectForm !== null && projectForm.name.trim() !== '' && projectForm.parent.trim() !== ''
 
@@ -1594,6 +1609,7 @@ body[data-ds-dark-theme] .orch-msg[data-role="assistant"] .orch-bubble { border-
               canDispatch: ui.mode === 'workspace' && sessionId !== undefined && sessionId !== '',
               dispatching: dispatchingId === message.id,
               dispatched: dispatchedId === message.id,
+              dispatchTitle,
               onCopy,
               onCopyBlock,
               onDispatch,
@@ -1681,11 +1697,18 @@ body[data-ds-dark-theme] .orch-msg[data-role="assistant"] .orch-bubble { border-
       const footerIndicator = ui.mode === 'idea'
         ? translate('footer.idea')
         : workspaceName ?? translate('header.noWorkspace')
+      const footerContext = ui.mode === 'workspace' && contextPercent !== null
+        ? translate('footer.context', { percent: contextPercent })
+        : null
 
       const composerFooter = h('div', { className: 'orch-foot' },
         h('span', { className: 'orch-foot-context', title: boot?.workspace?.path ?? '' },
           h('span', { className: 'orch-foot-dot', 'data-mode': ui.mode }),
-          footerIndicator),
+          footerIndicator,
+          footerContext === null
+            ? null
+            : h('span', { className: 'orch-foot-sep', 'aria-hidden': 'true' }, '·'),
+          footerContext === null ? null : h('span', { className: 'orch-foot-meta' }, footerContext)),
         h('div', { className: 'orch-foot-actions' },
           hasSelection === false && models.length > 0
             ? h('span', { className: 'orch-hint' }, translate('header.pickModel'))
@@ -1886,7 +1909,7 @@ body[data-ds-dark-theme] .orch-msg[data-role="assistant"] .orch-bubble { border-
         name: 'sidebar.right.pane.tab',
         key: TAB_ID,
         locale: NS,
-        inject: sessionId => ({ sessionId, translate, remote: ctx.remote, openWorkspace, getActiveSessionId, markPaneOpen }),
+        inject: sessionId => ({ sessionId, translate, openWorkspace, getActiveSessionId, markPaneOpen }),
       }, OrchestratorPanel)), 'orchestrator: tab body')
 
       ctx.effect(() => ctx.slots.inject('sidebar.right.pane.tab.title', () => ctx.slots.register({
@@ -1897,7 +1920,7 @@ body[data-ds-dark-theme] .orch-msg[data-role="assistant"] .orch-bubble { border-
     }
 
     return {
-      inject: ['slots', 'locale', 'sidebarRightTabs', 'remote'],
+      inject: ['slots', 'locale', 'sidebarRightTabs', 'sidebarRight'],
       apply,
     }
   },
