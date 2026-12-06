@@ -721,6 +721,11 @@ try {
       'the system prompt does not name the accepted fence languages')
     assert(/do not split it into several fences/i.test(typedRequests[0].system),
       'the system prompt permits splitting a handoff prompt across fences')
+    assert(/WRITING STYLE/.test(typedRequests[0].system), 'the system prompt carries no writing style rule')
+    assert(/Avoid em-dashes/i.test(typedRequests[0].system), 'the system prompt allows em-dashes')
+    assert(/at most one level of clean section labels/i.test(typedRequests[0].system),
+      'the system prompt does not limit section-label depth')
+    assert(/short paragraphs/i.test(typedRequests[0].system), 'the system prompt does not ask for short paragraphs')
     assert(typedRequests[2].hasToolResult === true, 'tool results were not fed back to the model')
     assert(
       typedRequests[1].lastUser.includes('Proceed immediately—call the read/search tools now to inspect those sections and complete the full response.'),
@@ -1615,6 +1620,16 @@ await test('a fresh workspace thread starts its onboarding turn automatically', 
 /* ------------------------------------------------- code block cards -- */
 
 const codeMessageText = [
+  '### Worker prompt',
+  '',
+  'Here is the **worker prompt** for *this* task, with `inline code`.',
+  '',
+  '- First item',
+  '- Second item',
+  '',
+  '1. One',
+  '2. Two',
+  '',
   'Here is the worker prompt you asked for:',
   '',
   '```text',
@@ -1663,6 +1678,37 @@ await test('fenced prompts render as code cards with a header, label and copy bu
   assert(css.includes('.orch-code-head'), 'the code card header has no style')
   assert(css.includes('white-space:pre-wrap'), 'the code body does not wrap long prompts')
   assert(css.includes('max-height:360px'), 'the code body has no scrollable height')
+})
+
+await test('Markdown headings, emphasis, inline code and lists render without raw markers', () => {
+  const tree = codeClient.tree()
+  const heading = findAllIn(tree, node => node.type === 'h3')[0]
+  assert(heading !== undefined, '### did not render as an h3 element')
+  assert(String(textIn(heading)) === 'Worker prompt', `the heading kept raw markers: ${textIn(heading)}`)
+  assert(heading.props?.['data-level'] === '3', 'the heading lost its level')
+
+  const strong = findAllIn(tree, node => node.type === 'strong').map(textIn)
+  assert(strong.includes('worker prompt'), `bold text did not render as strong: ${strong.join(',')}`)
+  const emphasis = findAllIn(tree, node => node.type === 'em').map(textIn)
+  assert(emphasis.includes('this'), `italic text did not render as em: ${emphasis.join(',')}`)
+  const inlineCodes = findAllIn(tree, node => node.type === 'code' && node.props?.className === 'orch-md-code').map(textIn)
+  assert(inlineCodes.includes('inline code'), `inline code did not render as code: ${inlineCodes.join(',')}`)
+
+  const bullets = findAllIn(tree, node => node.type === 'ul')
+  assert(bullets.length === 1, `expected one bullet list, saw ${bullets.length}`)
+  const bulletText = String(textIn(bullets[0]))
+  assert(bulletText.includes('First item') && bulletText.includes('Second item'), 'the bullet items are missing')
+  assert(bulletText.includes('*') === false && bulletText.includes('- ') === false, 'the bullet marker leaked into the DOM')
+  const numbered = findAllIn(tree, node => node.type === 'ol')
+  assert(numbered.length === 1, `expected one numbered list, saw ${numbered.length}`)
+  const numberedText = String(textIn(numbered[0]))
+  assert(numberedText.includes('One') && numberedText.includes('Two'), 'the numbered items are missing')
+
+  const markdownText = findAllIn(tree, node => node.props?.className === 'orch-md').map(textIn).join('\n')
+  assert(markdownText.includes('#') === false, `a raw heading marker leaked: ${markdownText}`)
+  assert(markdownText.includes('*') === false, `a raw emphasis marker leaked: ${markdownText}`)
+  assert(markdownText.includes('`') === false, `a raw inline-code marker leaked: ${markdownText}`)
+  assert(findAllIn(tree, node => node.props?.className === 'orch-code').length === 2, 'the fenced Prompt cards stopped rendering')
 })
 
 await test('the code card Copy button copies the block and shows Copied feedback', async () => {

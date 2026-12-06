@@ -83,6 +83,10 @@ title bar inside the panel. Everything lives in the composer block at the bottom
   wraps and scrolls, and Copy copies only that block. The system prompt also requires every
   implementation or handoff prompt to be wrapped in a single fenced block, with commentary
   outside the fence.
+- **Clean Markdown.** Outside fenced blocks, headings, bold, italic, inline code, and bullet or
+  numbered lists render as real styled elements instead of raw `#` and `*` markers. The system
+  prompt also asks for short paragraphs, simple bullets and at most one section-label level,
+  without em-dashes or en-dashes.
 - **Send to left session** on every orchestrator reply dispatches it into the active
   left-sidebar session as a queued prompt through the shipped
   `ctx.remote.session.prompt` Remote. When the reply contains a fenced block — the drafted

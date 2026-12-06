@@ -302,6 +302,19 @@ window.__ModuleLoader__.load({
 .orch-msg[data-role="assistant"] .orch-bubble { align-self:flex-start; margin-right:auto; max-width:88%; background:var(--dsw-alias-bg-layer-1); border:1px solid var(--dsw-alias-border-l1); border-bottom-left-radius:5px; }
 body[data-ds-dark-theme] .orch-msg[data-role="assistant"] .orch-bubble { border-color:var(--dsw-alias-border-l2-darkmode-thin); }
 .orch-text { display:block; }
+.orch-md { display:block; }
+.orch-md > * + * { margin-top:8px; }
+.orch-md-p { margin:0; }
+.orch-md-heading { margin:0; font-weight:600; line-height:1.3; color:var(--dsw-alias-label-primary); }
+.orch-md-heading[data-level="1"] { font-size:16px; }
+.orch-md-heading[data-level="2"] { font-size:15px; }
+.orch-md-heading[data-level="3"] { font-size:14px; }
+.orch-md-heading[data-level="4"] { font-size:13px; }
+.orch-md-list { margin:0; padding-left:20px; }
+.orch-md-list > li { margin:2px 0; }
+.orch-md-list > li::marker { color:var(--dsw-alias-label-tertiary); }
+.orch-md-code { padding:1px 4px; border-radius:4px; border:1px solid var(--dsw-alias-border-l1); background:var(--dsw-alias-markdown-code-block); font-family:var(--dsh-font-family-code, ui-monospace, SFMono-Regular, Menlo, monospace); font-size:var(--dsh-code-font-size, 11px); }
+.orch-code + .orch-md { margin-top:8px; }
 .orch-code { margin:8px 0 0; border:1px solid var(--dsw-alias-border-l1); border-radius:10px; overflow:hidden; background:var(--dsw-alias-markdown-code-block); }
 .orch-code:first-child { margin-top:0; }
 .orch-code-head { display:flex; align-items:center; gap:8px; padding:4px 6px 4px 10px; border-bottom:1px solid var(--dsw-alias-border-l1); background:var(--dsw-alias-bg-layer-2); }
@@ -711,7 +724,8 @@ body[data-ds-dark-theme] .orch-code-head { border-bottom-color:var(--dsw-alias-b
       while ((match = pattern.exec(text)) !== null) {
         const before = text.slice(cursor, match.index)
         if (before.trim() !== '') {
-          children.push(h('div', { key: `t${index++}`, className: 'orch-text' }, before))
+          const key = `t${index++}`
+          children.push(h('div', { key, className: 'orch-md' }, ...renderMarkdownBlocks(before, key)))
         }
         const code = match[2].replace(/\n$/, '')
         const blockKey = `${options.messageId}#${index}`
@@ -746,9 +760,126 @@ body[data-ds-dark-theme] .orch-code-head { border-bottom-color:var(--dsw-alias-b
         cursor = match.index + match[0].length
       }
       const tail = text.slice(cursor)
-      if (tail !== '') children.push(h('div', { key: `t${index++}`, className: 'orch-text' }, tail))
-      if (children.length === 0) children.push(h('div', { key: 't0', className: 'orch-text' }, text))
+      if (tail.trim() !== '') {
+        const key = `t${index++}`
+        children.push(h('div', { key, className: 'orch-md' }, ...renderMarkdownBlocks(tail, key)))
+      }
+      if (children.length === 0) {
+        children.push(h('div', { key: 't0', className: 'orch-md' }, ...renderMarkdownBlocks(text, 't0')))
+      }
       return children
+    }
+
+    /**
+     * Render one non-fenced message segment as lightweight Markdown.
+     *
+     * Headings, lists, paragraphs, bold, italic and inline code become real DOM
+     * elements. Fenced blocks never reach this function because renderBody
+     * splits them into their own copyable cards first.
+     * @param text - the message segment.
+     * @param keyPrefix - stable key prefix for React children.
+     * @returns rendered block elements.
+     */
+    function renderMarkdownBlocks(text, keyPrefix) {
+      const lines = String(text ?? '').replace(/\r\n?/g, '\n').split('\n')
+      const blocks = []
+      const headingPattern = /^\s{0,3}(#{1,4})\s+(.+?)\s*#*\s*$/
+      const bulletPattern = /^\s{0,3}[-*+]\s+(.+)$/
+      const numberedPattern = /^\s{0,3}\d+[.)]\s+(.+)$/
+      let index = 0
+      let serial = 0
+      const nextKey = () => `${keyPrefix}-b${serial++}`
+      while (index < lines.length) {
+        const line = lines[index]
+        if (line.trim() === '') {
+          index += 1
+          continue
+        }
+        const heading = headingPattern.exec(line)
+        if (heading !== null) {
+          const level = heading[1].length
+          blocks.push(h(`h${level}`, {
+            key: nextKey(),
+            className: 'orch-md-heading',
+            'data-level': String(level),
+          }, ...renderInline(heading[2], `${keyPrefix}-h${serial}`)))
+          index += 1
+          continue
+        }
+        if (bulletPattern.test(line)) {
+          const items = []
+          while (index < lines.length) {
+            const item = bulletPattern.exec(lines[index])
+            if (item === null) break
+            items.push(h('li', { key: `${keyPrefix}-li${serial++}` },
+              ...renderInline(item[1], `${keyPrefix}-li${serial}`)))
+            index += 1
+          }
+          blocks.push(h('ul', { key: nextKey(), className: 'orch-md-list' }, ...items))
+          continue
+        }
+        if (numberedPattern.test(line)) {
+          const items = []
+          while (index < lines.length) {
+            const item = numberedPattern.exec(lines[index])
+            if (item === null) break
+            items.push(h('li', { key: `${keyPrefix}-li${serial++}` },
+              ...renderInline(item[1], `${keyPrefix}-li${serial}`)))
+            index += 1
+          }
+          blocks.push(h('ol', { key: nextKey(), className: 'orch-md-list' }, ...items))
+          continue
+        }
+        const paragraph = []
+        while (index < lines.length) {
+          const current = lines[index]
+          if (current.trim() === '') break
+          if (headingPattern.test(current) || bulletPattern.test(current) || numberedPattern.test(current)) break
+          paragraph.push(current.trim())
+          index += 1
+        }
+        if (paragraph.length === 0) {
+          index += 1
+          continue
+        }
+        blocks.push(h('p', { key: nextKey(), className: 'orch-md-p' },
+          ...renderInline(paragraph.join(' '), `${keyPrefix}-p${serial}`)))
+      }
+      return blocks
+    }
+
+    /**
+     * Render inline Markdown tokens without trusting HTML.
+     * @param text - inline text.
+     * @param keyPrefix - stable key prefix for React children.
+     * @returns text nodes and styled spans.
+     */
+    function renderInline(text, keyPrefix) {
+      const source = String(text ?? '')
+      const pattern = /(`[^`]+`|\*\*[^*]+\*\*|\*[^*\n]+\*)/g
+      const children = []
+      let cursor = 0
+      let index = 0
+      let match
+      while ((match = pattern.exec(source)) !== null) {
+        if (match.index > cursor) children.push(source.slice(cursor, match.index))
+        const token = match[0]
+        if (token.startsWith('`')) {
+          children.push(h('code', {
+            key: `${keyPrefix}-i${index++}`,
+            className: 'orch-md-code',
+          }, token.slice(1, -1)))
+        } else if (token.startsWith('**')) {
+          children.push(h('strong', { key: `${keyPrefix}-i${index++}` },
+            ...renderInline(token.slice(2, -2), `${keyPrefix}-i${index}`)))
+        } else {
+          children.push(h('em', { key: `${keyPrefix}-i${index++}` },
+            ...renderInline(token.slice(1, -1), `${keyPrefix}-i${index}`)))
+        }
+        cursor = pattern.lastIndex
+      }
+      if (cursor < source.length) children.push(source.slice(cursor))
+      return children.length === 0 ? [source] : children
     }
 
     /**

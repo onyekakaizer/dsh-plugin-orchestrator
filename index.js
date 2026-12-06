@@ -1071,6 +1071,7 @@ function systemPrompt(input) {
     "Answer in the user's language. Be concrete and compact: short paragraphs, numbered plans, and explicit next actions instead of preamble.",
     '',
     'HANDOFF PROMPT FORMAT: whenever you draft an implementation prompt, a handoff instruction, or any runnable prompt for the user to copy or send to a worker session, you MUST wrap the ENTIRE prompt in one fenced code block (```text or ```markdown); do not split it into several fences. Put commentary, questions, and explanations outside the fence. Never present a long multi-section worker prompt as loose plain paragraphs.',
+    'WRITING STYLE outside fenced Prompt blocks: use clear, direct, everyday language. Avoid em-dashes (—) and en-dashes (–); use commas, periods, or parentheses instead. Keep structure light: short paragraphs, simple bullet points, and at most one level of clean section labels. Do not build walls of ### headings or bold-asterisk clutter.',
   ]
   if (mode === 'workspace') {
     shared.push(
@@ -1093,7 +1094,7 @@ function systemPrompt(input) {
     if (worker !== undefined) {
       shared.push(
         '',
-        'ACTIVE WORKER SESSION (left sidebar, secondary context — the project directory is primary):',
+        'ACTIVE WORKER SESSION (left sidebar, secondary context; the project directory is primary):',
         `- title: ${worker.title}`,
         `- id: ${worker.id}`,
         ...(worker.cwd === undefined ? [] : [`- directory: ${worker.cwd}`]),
@@ -1122,7 +1123,7 @@ function systemPrompt(input) {
   if (onboarding === true) {
     shared.push(
       '',
-      'ONBOARDING TURN: this is the project\'s first briefing. Invoke the file-reading tools immediately — do not answer with a preamble that merely promises to look and then stops. Read the manifest, the top-level structure, and the entry points before writing, then answer with the five required sections (Overview, Structure, Entry points, How to run, Next step).',
+      'ONBOARDING TURN: this is the project\'s first briefing. Invoke the file-reading tools immediately; do not answer with a preamble that merely promises to look and then stops. Read the manifest, the top-level structure, and the entry points before writing, then answer with the five required sections (Overview, Structure, Entry points, How to run, Next step).',
     )
   }
   if (typeof summary === 'string' && summary.trim() !== '') {
@@ -1767,7 +1768,7 @@ function onboardingInstruction(workspace, tools) {
     `Onboarding briefing for the workspace "${name}" at ${root}.`,
     'This is the first turn of this workspace thread, so it must produce a grounded briefing instead of a question or a promise.',
     '',
-    'PROCEDURE — inspect first, then write:',
+    'PROCEDURE: inspect first, then write:',
     tools.length > 0
       ? `You have these read-only, file-reading inspection tools: ${tools.join(', ')}.`
       : 'No inspection tools are mounted, so say that plainly rather than pretending to inspect.',
@@ -1775,11 +1776,11 @@ function onboardingInstruction(workspace, tools) {
     '2. Never answer with a preamble such as "Sure, let me take a look", "I will inspect the project", or "Give me a moment" and then stop. A reply that promises inspection without a tool call is a failed onboarding turn, and the harness automatically continues without waiting for the user.',
     '3. Inspect before writing: list the top-level structure, open the primary entry point(s), read the package/project manifest, and check git status and recent commits when git is available.',
     '4. End with exactly these five sections, each with a heading:',
-    '   ## Overview — what the project is and does, in two or three sentences.',
-    '   ## Structure — the directories and files that matter.',
-    '   ## Entry points — the files to open first and what each one starts.',
-    '   ## How to run — install, run, test, and verify commands justified by the files.',
-    '   ## Next step — the single most useful thing to do next.',
+    '   ## Overview: what the project is and does, in two or three sentences.',
+    '   ## Structure: the directories and files that matter.',
+    '   ## Entry points: the files to open first and what each one starts.',
+    '   ## How to run: install, run, test, and verify commands justified by the files.',
+    '   ## Next step: the single most useful thing to do next.',
     '5. Ground every claim in what you read; write "not found" instead of guessing, and keep the briefing compact.',
   ].join('\n')
 }
@@ -1795,7 +1796,7 @@ function continuationNudge(tools, onboarding) {
     'Proceed immediately—call the read/search tools now to inspect those sections and complete the full response.',
     'Do not announce, restate, or describe what you are about to do; make the tool calls in this turn.',
     tools.length > 0
-      ? `Available tools: ${tools.join(', ')} — start with glob or git status, then read the files you found.`
+      ? `Available tools: ${tools.join(', ')}; start with glob or git status, then read the files you found.`
       : '',
     onboarding
       ? 'Finish with all five headings: ## Overview, ## Structure, ## Entry points, ## How to run, ## Next step.'
