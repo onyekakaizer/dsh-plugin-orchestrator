@@ -64,7 +64,7 @@ window.__ModuleLoader__.load({
       'action.send': 'Send',
       'action.stop': 'Stop',
       'action.copy': 'Copy',
-      'action.copied': 'Copied',
+      'action.copied': 'Copied!',
       'action.dispatch': 'Send to left session',
       'action.dispatchBusy': 'Sending…',
       'action.dispatchDone': 'Sent',
@@ -112,7 +112,7 @@ window.__ModuleLoader__.load({
       'action.send': '发送',
       'action.stop': '停止',
       'action.copy': '复制',
-      'action.copied': '已复制',
+      'action.copied': '已复制！',
       'action.dispatch': '发送到左侧会话',
       'action.dispatchBusy': '发送中…',
       'action.dispatchDone': '已发送',
@@ -172,22 +172,39 @@ window.__ModuleLoader__.load({
 .orch-rename { flex:1 1 auto; min-width:0; font:inherit; font-size:12px; padding:3px 6px; border-radius:6px; border:1px solid var(--dsw-alias-brand-primary); background:var(--dsw-alias-bg-layer-1); color:var(--dsw-alias-label-primary); }
 .orch-empty-drawer { padding:4px 12px 6px; font-size:11px; color:var(--dsw-alias-label-tertiary); }
 .orch-thread { flex:1 1 auto; min-height:0; overflow-y:auto; overflow-x:hidden; padding:10px 0 4px; scrollbar-color:var(--dsw-alias-scrollbar-bg-l1) transparent; }
-.orch-msg { display:flex; flex-direction:column; gap:4px; padding:6px 12px; }
+.orch-msg { display:flex; flex-direction:column; gap:5px; padding:6px 12px; }
 .orch-msg[data-role="user"] { align-items:flex-end; }
 .orch-msg[data-role="assistant"] { align-items:flex-start; }
-.orch-bubble { max-width:100%; padding:8px 11px; border-radius:12px; white-space:pre-wrap; overflow-wrap:anywhere; font-size:var(--dsh-content-font-size, 14px); line-height:1.5; }
-.orch-msg[data-role="user"] .orch-bubble { background:var(--dsw-alias-bg-layer-2); border:1px solid var(--dsw-alias-border-l1); border-bottom-right-radius:4px; }
-.orch-msg[data-role="assistant"] .orch-bubble { background:var(--dsw-alias-bg-layer-1); border:1px solid var(--dsw-alias-border-l1); border-bottom-left-radius:4px; }
+.orch-bubble { min-width:0; padding:9px 12px; border-radius:14px; white-space:pre-wrap; overflow-wrap:anywhere; font-size:var(--dsh-content-font-size, 14px); line-height:1.5; }
+.orch-msg[data-role="user"] .orch-bubble { align-self:flex-end; margin-left:auto; max-width:82%; background:var(--dsw-alias-bg-layer-2); border:1px solid var(--dsw-alias-border-l1); border-bottom-right-radius:5px; }
+.orch-msg[data-role="assistant"] .orch-bubble { align-self:flex-start; margin-right:auto; max-width:88%; background:var(--dsw-alias-bg-layer-1); border:1px solid var(--dsw-alias-border-l1); border-bottom-left-radius:5px; }
 body[data-ds-dark-theme] .orch-msg[data-role="assistant"] .orch-bubble { border-color:var(--dsw-alias-border-l2-darkmode-thin); }
+.orch-text { display:block; }
+.orch-bubble pre { margin:8px 0 0; padding:8px 10px; border-radius:8px; max-width:100%; overflow-x:auto; white-space:pre; background:var(--dsw-alias-markdown-code-block); border:1px solid var(--dsw-alias-border-l1); font-family:var(--dsh-font-family-code, ui-monospace, SFMono-Regular, Menlo, monospace); font-size:var(--dsh-code-font-size, 11px); line-height:1.55; }
+.orch-bubble pre:first-child { margin-top:0; }
+.orch-bubble pre code { font:inherit; color:inherit; background:transparent; padding:0; }
 .orch-bubble[data-streaming="true"]::after { content:''; display:inline-block; width:6px; height:13px; margin-left:2px; vertical-align:-2px; background:var(--dsw-alias-brand-primary); animation:orch-blink 1s steps(2,start) infinite; }
 @keyframes orch-blink { 0%,50% { opacity:1 } 50.01%,100% { opacity:0 } }
 @media (prefers-reduced-motion: reduce) { .orch-bubble[data-streaming="true"]::after { animation:none } }
-.orch-meta { display:flex; align-items:center; gap:6px; font-size:11px; color:var(--dsw-alias-label-tertiary); }
+.orch-meta { display:flex; align-items:center; flex-wrap:wrap; gap:6px; padding:0 2px; font-size:11px; color:var(--dsw-alias-label-tertiary); }
 @media (hover: hover) and (pointer: fine) {
   .orch-meta { opacity:0; transition:opacity .12s ease; }
   .orch-msg:hover .orch-meta, .orch-msg:focus-within .orch-meta { opacity:1; }
 }
 @media (prefers-reduced-motion: reduce) { .orch-meta { transition:none } }
+.orch-meta-model { font-size:10px; color:var(--dsw-alias-label-tertiary); }
+.orch-action { appearance:none; display:inline-flex; align-items:center; gap:4px; font:inherit; font-size:11px; line-height:1; padding:4px 10px; border-radius:6px; cursor:pointer; white-space:nowrap; border:1px solid var(--dsw-alias-border-l1); background:var(--dsw-alias-bg-layer-1); color:var(--dsw-alias-label-secondary); transition:background .12s ease, border-color .12s ease, color .12s ease; }
+.orch-action:hover:not(:disabled):not([data-state="done"]) { background:var(--dsw-alias-interactive-bg-hover); border-color:var(--dsw-alias-border-l2); color:var(--dsw-alias-label-primary); }
+.orch-action:active:not(:disabled):not([data-state="done"]) { background:var(--dsw-alias-interactive-bg-active); border-color:var(--dsw-alias-border-l2); color:var(--dsw-alias-label-primary); }
+.orch-action:focus-visible { outline:2px solid var(--dsw-alias-brand-primary); outline-offset:1px; }
+.orch-action:disabled { opacity:.55; cursor:default; }
+.orch-action[data-tone="accent"] { border-color:var(--dsw-alias-brand-primary); color:var(--dsw-alias-brand-primary); background:var(--dsw-alias-bg-layer-1); }
+.orch-action[data-tone="accent"]:hover:not(:disabled):not([data-state="done"]) { background:var(--dsw-alias-interactive-bg-hover-accent); border-color:var(--dsw-alias-brand-primary); color:var(--dsw-alias-brand-primary); }
+.orch-action[data-state="done"] { border-color:var(--dsw-alias-state-success-primary); color:var(--dsw-alias-state-success-primary); cursor:default; }
+.orch-activity { display:flex; align-items:center; gap:6px; padding:2px 14px 0; font-size:11px; color:var(--dsw-alias-label-tertiary); }
+.orch-activity-dot { width:6px; height:6px; border-radius:50%; background:var(--dsw-alias-brand-primary); }
+@media (prefers-reduced-motion: no-preference) { .orch-activity-dot { animation:orch-pulse 1.2s ease-in-out infinite; } }
+@keyframes orch-pulse { 0%,100% { opacity:.35 } 50% { opacity:1 } }
 .orch-link { appearance:none; border:0; background:transparent; color:var(--dsw-alias-label-secondary); font:inherit; font-size:10px; padding:0; cursor:pointer; text-decoration:underline; text-underline-offset:2px; }
 .orch-link:hover { color:var(--dsw-alias-brand-primary); }
 .orch-link:disabled { color:var(--dsw-alias-label-tertiary); cursor:default; text-decoration:none; }
@@ -324,6 +341,7 @@ body[data-ds-dark-theme] .orch-msg[data-role="assistant"] .orch-bubble { border-
         }
         if (frame.type === 'accepted') handlers.onAccepted?.(frame)
         else if (frame.type === 'delta') handlers.onDelta?.(frame.text ?? '')
+        else if (frame.type === 'tool') handlers.onTool?.(frame)
         else if (frame.type === 'done') handlers.onDone?.(frame)
         else if (frame.type === 'failed') handlers.onFailed?.(frame.error ?? 'the model request failed')
       }
@@ -417,6 +435,36 @@ body[data-ds-dark-theme] .orch-msg[data-role="assistant"] .orch-bubble { border-
       h('circle', { cx: 8, cy: 8.1, r: 2.3, fill: 'currentColor' }))
     }
 
+    /**
+     * Split one message into text and fenced code-block parts.
+     *
+     * Only fenced blocks are recognised; everything else keeps the bubble's
+     * `pre-wrap` text formatting. A `<pre>` scrolls horizontally on its own, so
+     * a long code line never widens the bubble.
+     * @param text - the message body.
+     * @returns React children for the bubble.
+     */
+    function renderBody(text) {
+      const children = []
+      const pattern = /```([^\n`]*)\n([\s\S]*?)(?:```|$)/g
+      let cursor = 0
+      let match
+      let index = 0
+      while ((match = pattern.exec(text)) !== null) {
+        const before = text.slice(cursor, match.index)
+        if (before.trim() !== '') {
+          children.push(h('div', { key: `t${index++}`, className: 'orch-text' }, before))
+        }
+        children.push(h('pre', { key: `c${index++}`, 'data-language': match[1].trim() || undefined },
+          h('code', null, match[2].replace(/\n$/, ''))))
+        cursor = match.index + match[0].length
+      }
+      const tail = text.slice(cursor)
+      if (tail !== '') children.push(h('div', { key: `t${index++}`, className: 'orch-text' }, tail))
+      if (children.length === 0) children.push(h('div', { key: 't0', className: 'orch-text' }, text))
+      return children
+    }
+
     /** A plus, pencil or bin glyph. */
     function MiniIcon(props) {
       const paths = {
@@ -426,6 +474,7 @@ body[data-ds-dark-theme] .orch-msg[data-role="assistant"] .orch-bubble { border-
         drawer: 'M3 4.5h10M3 8h10M3 11.5h10',
         copy: 'M5.5 5.5h7v7h-7zM3.5 10.5v-7h7',
         arrow: 'M3 8h9M9 5l3 3-3 3',
+        check: 'M3.5 8.5l3 3 6-7',
       }
       return h('svg', { width: 12, height: 12, viewBox: '0 0 16 16', 'aria-hidden': true },
         h('path', {
@@ -441,27 +490,36 @@ body[data-ds-dark-theme] .orch-msg[data-role="assistant"] .orch-bubble { border-
     function MessageRow(props) {
       const { message, translate, onDispatch, onCopy, dispatching, dispatched, copied, canDispatch } = props
       return h('div', { className: 'orch-msg', 'data-role': message.role },
-        h('div', { className: 'orch-bubble', 'data-streaming': 'false' }, message.text),
+        h('div', { className: 'orch-bubble', 'data-streaming': 'false' }, renderBody(message.text)),
         h('div', { className: 'orch-meta' },
-          h('span', null, message.role === 'assistant' && message.model
-            ? `${message.provider ?? ''}/${message.model}`
-            : ''),
+          message.role === 'assistant' && message.model
+            ? h('span', { className: 'orch-meta-model' }, `${message.provider ?? ''}/${message.model}`)
+            : null,
           message.interrupted === true
             ? h('span', { className: 'orch-stopped' }, translate('action.stopped'))
             : null,
           h('button', {
             type: 'button',
-            className: 'orch-link',
+            className: 'orch-action',
+            'aria-label': copied ? translate('action.copied') : translate('action.copy'),
+            'data-state': copied ? 'done' : undefined,
             onClick: () => onCopy(message.id, message.text),
-          }, copied ? translate('action.copied') : translate('action.copy')),
+          },
+          h(MiniIcon, { name: copied ? 'check' : 'copy' }),
+          copied ? translate('action.copied') : translate('action.copy')),
           message.role === 'assistant' && canDispatch
             ? h('button', {
               type: 'button',
-              className: 'orch-link',
-              disabled: dispatching,
+              className: 'orch-action',
+              'data-tone': 'accent',
+              'data-state': dispatched ? 'done' : undefined,
+              'aria-label': translate('action.dispatch'),
               title: translate('action.dispatch'),
+              disabled: dispatching,
               onClick: () => onDispatch(message.id, message.text),
-            }, dispatching
+            },
+            h(MiniIcon, { name: dispatched ? 'check' : 'arrow' }),
+            dispatching
               ? translate('action.dispatchBusy')
               : dispatched ? translate('action.dispatchDone') : translate('action.dispatch'))
             : null))
@@ -485,6 +543,7 @@ body[data-ds-dark-theme] .orch-msg[data-role="assistant"] .orch-bubble { border-
       const [streaming, setStreaming] = useState(false)
       const [busy, setBusy] = useState('')
       const [liveThreadId, setLiveThreadId] = useState('')
+      const [activity, setActivity] = useState('')
       const [confirmCompact, setConfirmCompact] = useState(false)
       const [copiedId, setCopiedId] = useState('')
       const [dispatchingId, setDispatchingId] = useState('')
@@ -684,14 +743,17 @@ body[data-ds-dark-theme] .orch-msg[data-role="assistant"] .orch-bubble { border-
               setThread(current => (current !== null && current.id === sentThreadId ? frame.thread : current))
             },
             onDelta: (chunk) => setLive(current => current + chunk),
+            onTool: (frame) => setActivity(typeof frame.label === 'string' && frame.label !== '' ? frame.label : frame.name),
             onDone: (frame) => {
               if (keep(frame) === false) return
               setThread(current => (current !== null && current.id === sentThreadId ? frame.thread : current))
               setLive('')
+              setActivity('')
             },
             onFailed: (message) => {
               setError(message)
               setLive('')
+              setActivity('')
               // Give the text back so a failed request is never a lost prompt.
               setDraft(current => (current === '' ? text : current))
             },
@@ -716,6 +778,7 @@ body[data-ds-dark-theme] .orch-msg[data-role="assistant"] .orch-bubble { border-
           abortRef.current = null
           setStreaming(false)
           setLive('')
+          setActivity('')
         }
       }, [draft, sessionId, streaming, thread, translate])
 
@@ -1091,6 +1154,11 @@ body[data-ds-dark-theme] .orch-msg[data-role="assistant"] .orch-bubble { border-
               role: 'status',
               'aria-live': 'polite',
             }, live))
+          : null,
+        streaming && activity !== ''
+          ? h('div', { className: 'orch-activity', role: 'status', 'aria-live': 'polite' },
+            h('span', { className: 'orch-activity-dot' }),
+            h('span', null, activity))
           : null)
 
       const composer = h('div', { className: 'orch-composer' },

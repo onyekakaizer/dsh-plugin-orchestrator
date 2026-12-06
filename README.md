@@ -28,11 +28,31 @@ through `sidebar.right.pane.tab`. Nothing in the shipped UI is replaced.
   shows the thread bound to the workspace you opened in the left sidebar.
 - The thread is keyed by the workspace path, not by a session, so creating, switching, or
   deleting worker sessions inside that workspace never interrupts it.
-- The selected model sees the workspace path and a short summary of the worker session that is
-  on screen.
+- **Read-only project inspection.** The Orchestrator can look at the project itself instead of
+  asking you to paste results. On every Workspace turn it is offered exactly four tools, all
+  fenced to the workspace root:
+
+  | Tool | Source | What it does |
+  | --- | --- | --- |
+  | `read` | shipped `ctx.tools` registry | line-numbered file contents |
+  | `glob` | shipped `ctx.tools` registry | file discovery by path pattern |
+  | `grep` | shipped `ctx.tools` registry | ripgrep content search |
+  | `git` | this plugin | `status`, `diff`, `log`, `show`, `rev-parse`, `ls-files` |
+
+  Every mutating sibling in the same registries (`write`, `edit`, `apply_patch`, `bash`,
+  `pwsh`, `terminal_*`, `str_replace_editor`, `create_worktree`) is left out of the allowlist,
+  so the loop cannot reach it. `git` is spawned without a shell, with prompts and optional
+  locks disabled, and every flag outside a per-command read-only allowlist is refused
+  (`--output`, `-c`, `--upload-pack`, …). Model-supplied paths are resolved, canonicalized, and
+  rejected when they leave the workspace root, so a `../` or symlink escape fails closed.
+- The selected model also sees lightweight project context each turn: the workspace name and
+  root, the recent sessions in that workspace with their state, and the tail of the active
+  session (secondary to the directory itself).
 - **Send to left session** on every orchestrator reply dispatches it into the active
   left-sidebar session as a queued prompt through the shipped
   `ctx.remote.session.prompt` Remote. The message appears in that session's transcript.
+  The Orchestrator drafts such an instruction when you want changes executed; it answers
+  directly when you ask about project state.
 
 ### Idea mode
 
@@ -77,6 +97,13 @@ any right-Sidebar pane.
 | Guide entry | the right-Sidebar guide, order 30 |
 | Host HTTP route | `POST /orchestrator` on the local listener |
 
+## Inspection limits
+
+A turn runs at most four model rounds and ten tool calls, and each tool result reaches the
+model truncated to 9,000 characters. Large directories and long histories are summarized by
+the tools themselves before they return. The Orchestrator can read the workspace but cannot
+read outside it, and it never runs a shell.
+
 ## Data and model calls
 
 - Threads live in `<DSH_HOME>/orchestrator/threads.v1.json` (`DSH_HOME` defaults to `~/.dsh`).
@@ -84,6 +111,8 @@ any right-Sidebar pane.
 - The panel's header state lives in `localStorage` under `dsh.orchestrator.ui.v1`.
 - Every request goes through the profile's `ctx.llm` service with the provider and model you
   picked; the plugin never talks to a provider directly and never stores credentials.
+- Inspection calls run through the profile's own `ctx.tools` registry, so a composition that
+  disables `read`, `glob`, or `grep` simply offers fewer tools.
 - Only the transcript of the thread you are viewing is sent, capped by
   `config.historyLimit` messages, plus the system prompt described above.
 - The Host route is registered on the local DSH listener. It is not exposed through a remote
@@ -136,8 +165,10 @@ scripts/cli.mjs       the verify command
   the same workspace keeps one thread, and opening the tab in a different workspace loads that
   workspace's thread. With no session selected the right sidebar has no surface, so the tab
   cannot render.
-- The panel has no tools. It produces plans and instructions; applying them is the worker
-  session's job, which is what **Send to left session** is for.
+- The panel's tools are read-only. Applying a change is the worker session's job, which is what
+  **Send to left session** is for.
+- Idea-mode threads have no tools and no workspace root; switch to Workspace mode for a project
+  to let the Orchestrator inspect it.
 - Compaction and promotion make one extra model request each.
 - An answer stopped with **Stop** keeps whatever text arrived and is marked *stopped* in the transcript.
 - Threads are local to this machine and are not synchronized between devices.

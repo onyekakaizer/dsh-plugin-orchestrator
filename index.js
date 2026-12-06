@@ -13,9 +13,11 @@
  *
  * @module dsh-plugin-orchestrator
  */
+import { execFile } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
+import { realpathSync } from 'node:fs'
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
-import { basename, join } from 'node:path'
+import { basename, isAbsolute, join, relative, resolve } from 'node:path'
 import { homedir } from 'node:os'
 
 /** Absolute route the Client half calls. */
@@ -28,6 +30,33 @@ const MAX_BODY_BYTES = 1_000_000
 const MAX_MESSAGE_CHARS = 24_000
 /** Defaults merged under the bundle row's `config`. */
 const DEFAULT_CONFIG = { maxTokens: 1600, historyLimit: 30 }
+
+/**
+ * The only built-in registry tools the Orchestrator may call.
+ *
+ * These three are the shipped read-only inspection tools: `read` opens a file,
+ * `glob` discovers paths, `grep` searches contents. Every mutating sibling in
+ * the same registries (`write`, `edit`, `apply_patch`, `bash`, `pwsh`,
+ * `terminal_*`, `str_replace_editor`, `create_worktree`) is deliberately absent
+ * from this allowlist, so the loop cannot reach it.
+ */
+const INSPECTION_TOOLS = ['read', 'glob', 'grep']
+/** Read-only subcommands of `git` the native inspection tool accepts. */
+const GIT_COMMANDS = ['status', 'diff', 'log', 'show', 'rev-parse', 'ls-files']
+/** Model rounds per turn, including the final answer round. */
+const MAX_TOOL_ROUNDS = 4
+/** Tool calls allowed across one turn. */
+const MAX_TOOL_CALLS = 10
+/** Characters of one tool result that reach the model. */
+const MAX_TOOL_RESULT_CHARS = 9_000
+/** Wall-clock budget for one git inspection, in milliseconds. */
+const GIT_TIMEOUT_MS = 8_000
+/** Largest git output captured before truncation. */
+const GIT_MAX_BYTES = 2_000_000
+/** Sessions listed as recent project context. */
+const RECENT_SESSION_LIMIT = 8
+/** Messages quoted from the active session as its tail. */
+const ACTIVE_TAIL_LIMIT = 4
 
 /** Host services this plugin requires; everything else is read defensively. */
 export const inject = ['webServer']
@@ -291,29 +320,21 @@ async function streamReply(ctx, log, store, running, config, services, thread, b
   let answer = ''
   let failure
   try {
-    const request = {
-      provider: selection.provider,
-      model: selection.model,
-      // Some provider routes require a stable session identity for routing and
-      // prompt-cache reuse; an orchestrator thread is not a DSH Session, so it
-      // carries its own.
-      sessionId: thread.routingSessionId,
-      system: systemPrompt(thread, workspace, worker),
-      messages: requestMessages(thread, config.historyLimit),
-      maxTokens: Math.max(256, Number(config.maxTokens) || DEFAULT_CONFIG.maxTokens),
+    const turn = await runOrchestratorTurn({
+      ctx,
+      llm,
+      thread,
+      selection,
+      workspace,
+      worker,
+      services,
+      sessionId: typeof body.sessionId === 'string' ? body.sessionId : undefined,
+      config,
+      emit,
       signal: abort.signal,
-    }
-    for await (const chunk of llm.stream(request)) {
-      if (chunk.type === 'text-delta' && typeof chunk.text === 'string' && chunk.text !== '') {
-        answer += chunk.text
-        emit({ type: 'delta', text: chunk.text })
-      } else if (chunk.type === 'finish') {
-        const reason = chunk.reason ?? {}
-        if (reason.kind === 'error' || reason.kind === 'aborted') {
-          failure = failureOf(reason.failure, reason.kind === 'aborted')
-        }
-      }
-    }
+    })
+    answer = turn.text
+    failure = turn.failure
   } catch (error) {
     failure = { message: messageOf(error) }
   } finally {
@@ -447,49 +468,126 @@ function resolveSessionSummary(services, sessionId) {
 /* ------------------------------------------------------------- prompting -- */
 
 /**
- * Build the system prompt for one thread.
- * @param thread - thread record.
- * @param workspace - bound workspace, in Workspace mode.
- * @param worker - the active worker Session summary.
+ * Build the system prompt for one turn.
+ *
+ * Workspace mode states plainly that the Orchestrator can and should inspect
+ * the project itself, lists the exact read-only tools it holds, and keeps the
+ * hand-off to the worker session for changes the user wants executed.
+ * @param input - mode, workspace, worker summary, project context, carry-over summary and tool names.
  * @returns the complete system prompt.
  */
-function systemPrompt(thread, workspace, worker) {
+function systemPrompt(input) {
+  const { mode, workspace, worker, context, summary, tools } = input
+  const root = workspace?.path ?? 'an unknown folder'
+  const canInspect = tools.length > 0
   const shared = [
     'You are "Orchestrator", a panel inside the DeepSeek Harness right sidebar.',
-    'Answer in the user\'s language. Be concrete and compact: short paragraphs, numbered plans, and explicit next actions instead of preamble.',
-    'You have no tools. You cannot read files, run commands, or edit anything yourself.',
-    'The user can dispatch any reply into a worker session with the "Send to left session" action, so write instructions that a coding agent can execute directly.',
+    "Answer in the user's language. Be concrete and compact: short paragraphs, numbered plans, and explicit next actions instead of preamble.",
   ]
-  if (thread.mode === 'workspace') {
-    const path = workspace?.path ?? thread.workspacePath ?? 'an unknown folder'
+  if (mode === 'workspace') {
     shared.push(
       '',
       'MODE: Workspace.',
-      `This thread is the single project-manager thread for the workspace at ${path}.`,
+      `This thread is the single project-manager thread for the workspace "${workspace?.name ?? basename(root)}" at ${root}.`,
       'One workspace keeps one continuous thread, no matter how many worker sessions it opens, closes, or archives.',
+      '',
+      canInspect
+        ? [
+          `You have read-only project inspection tools scoped to that workspace root, and you can and SHOULD use them yourself: ${tools.join(', ')}.`,
+          'Whenever the user asks about project status, repository structure, architecture, a bug, code review, recent changes, or "what is in this project", inspect the files and git state directly and answer from what you observed.',
+          'Do not ask the user to paste results, and do not answer from the session title alone. Look first, then answer.',
+          'Your tools are strictly read-only: they can list, read, search, and inspect git history. They cannot write, edit, delete, stage, commit, or run shell commands.',
+          'Only draft an instruction for the left worker session when the user wants changes executed, code written, or a mutating command run. Then say what the change is and offer the draft, because "Send to left session" dispatches it there.',
+        ].join('\n')
+        : 'You have no inspection tools in this profile, so answer from the context below and from the user\'s message. When a request needs files inspected, say so and offer a draft for the worker session.',
     )
     if (worker !== undefined) {
       shared.push(
         '',
-        'ACTIVE WORKER SESSION (left sidebar):',
+        'ACTIVE WORKER SESSION (left sidebar, secondary context — the project directory is primary):',
         `- title: ${worker.title}`,
         `- id: ${worker.id}`,
         ...(worker.cwd === undefined ? [] : [`- directory: ${worker.cwd}`]),
-        'Treat its title as the work in progress. When a request needs code or file changes, answer with the exact instruction to send there.',
       )
+    }
+    if (context?.recentSessions?.length > 0) {
+      shared.push('', 'RECENT SESSIONS IN THIS WORKSPACE:')
+      for (const entry of context.recentSessions) {
+        shared.push(`- ${entry.title} (${entry.status})`)
+      }
+    }
+    const tail = context?.activeTail ?? []
+    if (tail.length > 0) {
+      shared.push('', `TAIL OF THE ACTIVE SESSION (${context.activeTitle}):`)
+      for (const line of tail) shared.push(`${line.role === 'user' ? 'USER' : 'WORKER'}: ${line.text}`)
     }
   } else {
     shared.push(
       '',
       'MODE: Idea.',
-      'This thread is workspace-independent brainstorming for new projects or cross-project concepts.',
+      'This thread is workspace-independent brainstorming for new projects or cross-project concepts, and it has no project tools and no workspace root.',
       'Help the user shape the idea: clarify the goal, sketch the architecture, list the risks, and end with a short spec they can promote to a workspace thread.',
+      'If the user asks about an existing project, tell them to switch to Workspace mode for that project, where you can inspect the files directly.',
     )
   }
-  if (typeof thread.summary === 'string' && thread.summary.trim() !== '') {
-    shared.push('', 'CARRY-OVER SUMMARY of the earlier conversation in this thread:', thread.summary.trim())
+  if (typeof summary === 'string' && summary.trim() !== '') {
+    shared.push('', 'CARRY-OVER SUMMARY of the earlier conversation in this thread:', summary.trim())
   }
   return shared.join('\n')
+}
+
+/**
+ * Collect the lightweight project context injected on every Workspace turn.
+ * @param services - lazily read Host services.
+ * @param workspace - the bound workspace.
+ * @param sessionId - the session the left sidebar shows.
+ * @returns recent sessions with their state and the active session's tail.
+ */
+function workspaceContext(services, workspace, sessionId) {
+  const recentSessions = []
+  const titleOf = (session) => firstString(safeCall(() => services.sessionTitle?.get(session)?.title))
+  const active = typeof sessionId === 'string' && sessionId !== ''
+    ? safeCall(() => services.sessions?.get(sessionId))
+    : undefined
+  for (const session of safeCall(() => services.sessions?.list()) ?? []) {
+    if (session?.header?.cwd !== workspace.path) continue
+    recentSessions.push({
+      id: String(session.id),
+      title: titleOf(session) ?? 'Untitled session',
+      status: session.id === sessionId ? 'active on screen' : 'live',
+      at: numberOr(session.header?.createdAt, 0),
+    })
+  }
+  recentSessions.sort((a, b) => b.at - a.at)
+  const activeTitle = active === undefined ? 'active session' : titleOf(active) ?? 'Untitled session'
+  const activeTail = active === undefined ? [] : sessionTail(active)
+  return { recentSessions: recentSessions.slice(0, RECENT_SESSION_LIMIT), activeTitle, activeTail }
+}
+
+/**
+ * Quote the last few user and assistant lines of one live session.
+ *
+ * Reads the projection the Session already maintains; a profile without message
+ * projections simply contributes no tail.
+ * @param session - the live Session.
+ * @returns the trailing messages, oldest first.
+ */
+function sessionTail(session) {
+  const projected = safeCall(() => session?.surface?.projectedMessages)
+  if (!(projected instanceof Map) || projected.size === 0) return []
+  const lines = []
+  for (const message of projected.values()) {
+    if (message?.role !== 'user' && message?.role !== 'assistant') continue
+    const text = (message.content ?? [])
+      .filter(block => block?.type === 'text' && typeof block.text === 'string')
+      .map(block => block.text)
+      .join(' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+    if (text === '') continue
+    lines.push({ role: message.role, text: text.length > 220 ? `${text.slice(0, 217)}…` : text })
+  }
+  return lines.slice(-ACTIVE_TAIL_LIMIT)
 }
 
 /**
@@ -507,6 +605,383 @@ function requestMessages(thread, limit) {
     messages.push({ role: message.role, content: [{ type: 'text', text: message.text }] })
   }
   return messages
+}
+
+/* ---------------------------------------------------------- inspection -- */
+
+/** Model-facing descriptions of the three registry tools this loop exposes. */
+const INSPECTION_DESCRIPTIONS = {
+  read: 'Read a UTF-8 text file from the project and return line-numbered content. '
+    + 'Paths are relative to the workspace root; anything outside it is refused.',
+  glob: 'Find files (not directories) whose paths match a glob pattern, including hidden and ignored files. '
+    + 'Paths are relative to the workspace root; a pattern with no "/" matches the basename at any depth.',
+  grep: 'Search project file contents with a ripgrep regular expression. Returns matching lines with line numbers, '
+    + 'grouped by file. Paths are relative to the workspace root.',
+}
+
+/** The native read-only git inspection tool. */
+const GIT_TOOL = {
+  name: 'git',
+  description: 'Inspect the project git state read-only: status, diff, log, show, rev-parse, or ls-files. '
+    + 'It cannot stage, commit, checkout, push, or otherwise modify the repository.',
+  parameters: {
+    type: 'object',
+    additionalProperties: false,
+    required: ['command'],
+    properties: {
+      command: {
+        type: 'string',
+        enum: GIT_COMMANDS,
+        description: 'Read-only git subcommand to run.',
+      },
+      args: {
+        type: 'array',
+        items: { type: 'string' },
+        description: 'Additional arguments, such as ["--stat"], ["--oneline", "-n", "20"], ["HEAD~3..HEAD"], or a path. '
+          + 'Any flag outside the read-only allowlist is refused.',
+      },
+    },
+  },
+}
+
+/**
+ * Flags each read-only git subcommand accepts.
+ *
+ * Anything starting with `-` and missing here is refused before the process
+ * starts, so a model cannot reach a writing or network form of the command
+ * (`--output`, `-c`, `--upload-pack`, …). A bare `--` path separator is allowed.
+ */
+const GIT_FLAGS = {
+  status: new Set(['--short', '-s', '--porcelain', '--branch', '-b', '--untracked-files=no', '--untracked-files=all', '--no-renames']),
+  diff: new Set(['--stat', '--numstat', '--shortstat', '--name-only', '--name-status', '--cached', '--staged', '--no-color', '--color=never', '--no-renames', '--find-renames', '-U0', '-U1', '-U2', '-U3', '-U5', '-U10', '--']),
+  log: new Set(['--oneline', '--stat', '--numstat', '--shortstat', '--graph', '--decorate', '--no-decorate', '--name-only', '--name-status', '--reverse', '--all', '--no-color', '--color=never', '--no-merges', '--first-parent', '-n', '--', '-5', '-10', '-20', '-50']),
+  show: new Set(['--stat', '--numstat', '--shortstat', '--name-only', '--name-status', '--no-color', '--color=never', '--no-patch', '-s', '--']),
+  'rev-parse': new Set(['--abbrev-ref', '--show-toplevel', '--is-inside-work-tree', '--short', '--verify', '--']),
+  'ls-files': new Set(['--cached', '--modified', '--deleted', '--others', '--exclude-standard', '--stage', '--']),
+}
+
+/**
+ * Run one orchestrator turn: stream the answer, execute read-only inspection
+ * calls the model asks for, and continue until it answers or the round budget
+ * ends.
+ *
+ * Only `INSPECTION_TOOLS` from the registry plus the native `git` tool are ever
+ * presented or executed. Tool traffic stays inside this turn: the durable
+ * transcript keeps the user message and the final assistant text only, so a
+ * later turn never replays a dangling tool call.
+ * @param input - thread, selection, workspace, services, config, emit and signal.
+ * @returns the combined answer text and any terminal failure.
+ */
+async function runOrchestratorTurn(input) {
+  const { ctx, llm, thread, selection, workspace, worker, services, sessionId, config, emit, signal } = input
+  const root = workspace?.path
+  const inspection = root === undefined
+    ? { specs: [], names: new Set(), root: undefined }
+    : buildInspection(ctx, root)
+  const context = workspace === undefined ? undefined : workspaceContext(services, workspace, sessionId)
+  const system = systemPrompt({
+    mode: thread.mode,
+    workspace,
+    worker,
+    context,
+    summary: thread.summary,
+    tools: inspection.specs.map(spec => spec.name),
+  })
+  const working = requestMessages(thread, config.historyLimit)
+  const maxTokens = Math.max(256, Number(config.maxTokens) || DEFAULT_CONFIG.maxTokens)
+  let text = ''
+  let failure
+  let toolCalls = 0
+
+  for (let round = 1; round <= MAX_TOOL_ROUNDS; round += 1) {
+    let roundText = ''
+    const calls = []
+    let finish
+    let roundFailure
+    const request = {
+      provider: selection.provider,
+      model: selection.model,
+      // Some provider routes require a stable session identity for routing and
+      // prompt-cache reuse; an orchestrator thread is not a DSH Session, so it
+      // carries its own.
+      sessionId: thread.routingSessionId,
+      system,
+      messages: working,
+      maxTokens,
+      signal,
+      ...(inspection.specs.length > 0 ? { tools: inspection.specs } : {}),
+    }
+    for await (const chunk of llm.stream(request)) {
+      if (chunk.type === 'text-delta' && typeof chunk.text === 'string' && chunk.text !== '') {
+        roundText += chunk.text
+        text += chunk.text
+        emit({ type: 'delta', text: chunk.text })
+      } else if (chunk.type === 'block-end' && chunk.block?.type === 'tool-call') {
+        calls.push(chunk.block)
+      } else if (chunk.type === 'finish') {
+        finish = chunk.reason ?? {}
+        if (finish.kind === 'error' || finish.kind === 'aborted') {
+          roundFailure = failureOf(finish.failure, finish.kind === 'aborted')
+        }
+      }
+    }
+    if (roundFailure !== undefined) {
+      failure = roundFailure
+      break
+    }
+    if (calls.length === 0) break
+
+    working.push({
+      role: 'assistant',
+      content: [
+        ...(roundText.trim() === '' ? [] : [{ type: 'text', text: roundText }]),
+        ...calls,
+      ],
+    })
+
+    for (const call of calls) {
+      let outcome
+      if (inspection.names.has(call.name) === false) {
+        outcome = { isError: true, text: `tool "${call.name}" is not available. Use ${[...inspection.names].join(', ')}.` }
+      } else if (toolCalls >= MAX_TOOL_CALLS) {
+        outcome = { isError: true, text: 'inspection budget for this turn is used up; answer from what you already observed.' }
+      } else {
+        toolCalls += 1
+        outcome = await invokeInspection({ ctx, root, call, signal })
+      }
+      emit({
+        type: 'tool',
+        name: call.name,
+        label: outcome.label ?? call.name,
+        ok: outcome.isError !== true,
+      })
+      working.push({
+        role: 'tool',
+        source: { kind: 'tool', callId: call.id },
+        toolCallId: call.id,
+        content: [{ type: 'text', text: truncateText(outcome.text, MAX_TOOL_RESULT_CHARS) }],
+        isError: outcome.isError === true,
+      })
+    }
+  }
+
+  return { text, failure }
+}
+
+/**
+ * Present the read-only inspection tools available in this composition.
+ * @param ctx - Host context carrying the tool registry.
+ * @param root - the workspace root every tool is scoped to.
+ * @returns model-facing schemas and the callable name set.
+ */
+function buildInspection(ctx, root) {
+  const specs = []
+  const names = new Set()
+  const tools = safeCall(() => ctx.get('tools'))
+  for (const name of INSPECTION_TOOLS) {
+    const definition = safeCall(() => tools?.get(name))
+    if (definition === undefined || definition === null) continue
+    specs.push({
+      name,
+      description: INSPECTION_DESCRIPTIONS[name] ?? definition.description ?? name,
+      parameters: definition.parameters ?? { type: 'object', properties: {}, additionalProperties: false },
+    })
+    names.add(name)
+  }
+  specs.push(GIT_TOOL)
+  names.add('git')
+  return { specs, names, root }
+}
+
+/**
+ * Execute one model-requested inspection call.
+ * @param input - Host context, workspace root, the call, and cancellation.
+ * @returns rendered model-facing text and its failure state.
+ */
+async function invokeInspection(input) {
+  const { ctx, root, call, signal } = input
+  try {
+    if (call.name === 'git') return await runGitInspection(root, call.arguments, signal)
+    const tools = safeCall(() => ctx.get('tools'))
+    const definition = safeCall(() => tools?.get(call.name))
+    if (definition === undefined || definition === null) return { isError: true, text: `unknown tool "${call.name}"` }
+    const args = scopeToolArguments(call.name, parseToolArguments(call.arguments), root)
+    const target = relative(safeRealpath(root), call.name === 'read' ? args.file_path : args.path)
+    const batch = await tools.execute({
+      calls: [{ type: 'tool-call', id: call.id, name: call.name, arguments: JSON.stringify(args) }],
+      signal,
+    })
+    const result = batch?.results?.[0]?.result
+    if (result === undefined) return { isError: true, text: `the ${call.name} tool returned no result` }
+    const blocks = Array.isArray(result.content) ? result.content : []
+    const rendered = blocks
+      .filter(block => block?.type === 'text' && typeof block.text === 'string')
+      .map(block => block.text)
+      .join('\n')
+      .trim()
+    const text = rendered === ''
+      ? (result.isError === true ? 'the tool failed without a message' : '(no output)')
+      : rendered
+    return {
+      isError: result.isError === true,
+      text,
+      label: `${call.name} ${target === '' ? '.' : target}`,
+    }
+  } catch (error) {
+    return { isError: true, text: messageOf(error), label: call.name }
+  }
+}
+
+/**
+ * Parse a model-supplied argument string.
+ * @param raw - raw JSON from the tool call.
+ * @returns the argument object.
+ */
+function parseToolArguments(raw) {
+  if (typeof raw !== 'string' || raw.trim() === '') return {}
+  const parsed = JSON.parse(raw)
+  return isRecord(parsed) ? parsed : {}
+}
+
+/**
+ * Rewrite model paths so the registry tools run inside the workspace root.
+ * @param name - tool name.
+ * @param args - parsed arguments.
+ * @param root - workspace root.
+ * @returns arguments carrying absolute, contained paths.
+ */
+function scopeToolArguments(name, args, root) {
+  if (name === 'read') {
+    const requested = typeof args.file_path === 'string' ? args.file_path.trim() : ''
+    if (requested === '') throw new Error('read needs a file_path')
+    return { ...args, file_path: resolveInWorkspace(root, requested) }
+  }
+  const target = typeof args.path === 'string' && args.path.trim() !== '' ? args.path.trim() : '.'
+  return { ...args, path: resolveInWorkspace(root, target) }
+}
+
+/**
+ * Resolve a model-controlled path and refuse anything outside the workspace.
+ *
+ * Canonicalizes through the real path when it exists, so a symlink inside the
+ * workspace cannot reach outside it.
+ * @param root - workspace root.
+ * @param requested - model-supplied relative or absolute path.
+ * @returns the contained absolute path.
+ */
+function resolveInWorkspace(root, requested) {
+  // The session's cwd and the real path can differ (macOS `/var` is a symlink to
+  // `/private/var`), so both sides are canonicalized before containment.
+  const canonicalRoot = safeRealpath(root)
+  const absolute = resolve(canonicalRoot, requested)
+  assertInsideWorkspace(canonicalRoot, absolute)
+  const canonical = safeRealpath(absolute)
+  assertInsideWorkspace(canonicalRoot, canonical)
+  return canonical
+}
+
+/**
+ * Resolve a path through its symlinks, or return it unchanged when absent.
+ * @param target - path to canonicalize.
+ * @returns the real path when it exists, otherwise the input.
+ */
+function safeRealpath(target) {
+  try {
+    return realpathSync(target)
+  } catch {
+    return target
+  }
+}
+
+/**
+ * Throw unless a path is the workspace root or below it.
+ * @param root - workspace root.
+ * @param absolute - candidate path.
+ */
+function assertInsideWorkspace(root, absolute) {
+  const relation = relative(root, absolute)
+  if (relation === '') return
+  // `relative` yields `..` or `../x` (platform separator) for anything above root.
+  if (isAbsolute(relation) || relation.split(/[\\/]/)[0] === '..') {
+    throw new Error(`"${absolute}" is outside the workspace root`)
+  }
+}
+
+/**
+ * Run one allowlisted read-only git command.
+ * @param root - workspace root used as the process directory.
+ * @param rawArguments - raw tool arguments.
+ * @param signal - cancellation forwarded to the process.
+ * @returns output text and failure state.
+ */
+async function runGitInspection(root, rawArguments, signal) {
+  const args = parseToolArguments(rawArguments)
+  const command = typeof args.command === 'string' ? args.command : ''
+  const allowed = GIT_FLAGS[command]
+  if (allowed === undefined) {
+    return { isError: true, text: `"${command}" is not a read-only git command. Use one of ${GIT_COMMANDS.join(', ')}.` }
+  }
+  const extra = Array.isArray(args.args) ? args.args : []
+  for (const arg of extra) {
+    if (typeof arg !== 'string' || arg.length === 0 || arg.length > 200) {
+      return { isError: true, text: 'git arguments must be short, non-empty strings' }
+    }
+    if (arg.startsWith('--output')) return { isError: true, text: 'git cannot be asked to write its output to a file' }
+    if (arg.startsWith('-') && arg !== '--' && allowed.has(arg) === false) {
+      return { isError: true, text: `git ${command} refuses the flag "${arg}"` }
+    }
+  }
+  const argv = [command, ...extra]
+  const outcome = await execGit(root, argv, signal)
+  return {
+    isError: outcome.code !== 0,
+    text: truncateText(outcome.text, MAX_TOOL_RESULT_CHARS),
+    label: `git ${argv.join(' ')}`,
+  }
+}
+
+/**
+ * Spawn one git process without a shell and with prompts and locks disabled.
+ * @param root - working directory.
+ * @param argv - subcommand and arguments.
+ * @param signal - cancellation.
+ * @returns exit code and combined output.
+ */
+function execGit(root, argv, signal) {
+  return new Promise((resolvePromise) => {
+    execFile('git', argv, {
+      cwd: root,
+      timeout: GIT_TIMEOUT_MS,
+      maxBuffer: GIT_MAX_BYTES,
+      env: {
+        ...process.env,
+        GIT_TERMINAL_PROMPT: '0',
+        GIT_OPTIONAL_LOCKS: '0',
+        GIT_PAGER: 'cat',
+        GIT_CONFIG_NOSYSTEM: '1',
+        LC_ALL: 'C',
+      },
+      signal,
+    }, (error, stdout, stderr) => {
+      const combined = `${stdout ?? ''}${stderr ?? ''}`.trim()
+      const code = error === null || error === undefined
+        ? 0
+        : typeof error.code === 'number' ? error.code : 1
+      resolvePromise({ code, text: combined === '' ? '(git produced no output)' : combined })
+    }).on('error', () => {})
+  })
+}
+
+/**
+ * Bound one string to a character limit.
+ * @param text - candidate text.
+ * @param limit - maximum characters.
+ * @returns the text, marked when truncated.
+ */
+function truncateText(text, limit) {
+  if (typeof text !== 'string') return ''
+  if (text.length <= limit) return text
+  return `${text.slice(0, limit)}\n… truncated (${text.length - limit} more characters)`
 }
 
 /**
