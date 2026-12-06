@@ -187,7 +187,7 @@ window.__ModuleLoader__.load({
     /* ----------------------------------------------------------- style -- */
 
     const CSS = `
-.orch-root { box-sizing:border-box; display:flex; flex-direction:column; min-height:0; height:100%; padding-top:8px; border-top:1px solid var(--dsw-alias-border-l1); color:var(--dsw-alias-label-primary); background:var(--dsw-alias-bg-base); font-size:var(--dsh-content-font-size-secondary, 13px); line-height:1.5; }
+.orch-root { box-sizing:border-box; display:flex; flex-direction:column; min-height:0; height:100%; padding-top:12px; color:var(--dsw-alias-label-primary); background:var(--dsw-alias-bg-base); font-size:var(--dsh-content-font-size-secondary, 13px); line-height:1.5; }
 .orch-root * { box-sizing:border-box; }
 .orch-seg { display:flex; gap:2px; padding:2px; border-radius:999px; background:var(--dsw-alias-bg-layer-2); border:1px solid var(--dsw-alias-border-l1); flex:0 0 auto; }
 .orch-seg-btn { appearance:none; border:1px solid transparent; background:transparent; color:var(--dsw-alias-label-secondary); font:inherit; font-size:12px; line-height:1; padding:4px 10px; border-radius:999px; cursor:pointer; }
@@ -209,7 +209,7 @@ window.__ModuleLoader__.load({
 .orch-select-wrap { position:relative; display:inline-flex; align-items:center; flex:0 0 auto; }
 .orch-select-wrap svg { position:absolute; right:6px; pointer-events:none; color:var(--dsw-alias-menu-icon); }
 .orch-main { display:flex; flex-direction:column; flex:1 1 auto; min-width:0; min-height:0; }
-.orch-split { display:flex; flex-direction:row; flex:1 1 auto; min-width:0; min-height:0; }
+.orch-split { display:flex; flex-direction:row; flex:1 1 auto; min-width:0; min-height:0; padding-top:0; border-top:1px solid var(--dsw-alias-border-l1); }
 .orch-rail { flex:0 0 200px; width:200px; display:flex; flex-direction:column; min-height:0; border-left:1px solid var(--dsw-alias-border-l1); background:var(--dsw-alias-bg-layer-1); }
 .orch-rail[data-collapsed="true"] { flex:0 0 40px; width:40px; }
 .orch-rail-head { flex:0 0 auto; display:flex; align-items:center; gap:2px; padding:0 5px 5px 9px; border-bottom:1px solid var(--dsw-alias-border-l1); }
@@ -1660,9 +1660,7 @@ body[data-ds-dark-theme] .orch-msg[data-role="assistant"] .orch-bubble { border-
 
       return h('div', { className: 'orch-root', ref: rootRef },
         h('style', null, CSS),
-        ui.mode === 'idea'
-          ? h('div', { className: 'orch-split' }, mainColumn, rail)
-          : mainColumn)
+        h('div', { className: 'orch-split' }, mainColumn, ui.mode === 'idea' ? rail : null))
     }
 
     /** The tab chip's content. */
