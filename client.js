@@ -62,6 +62,11 @@ window.__ModuleLoader__.load({
       'action.stopped': 'stopped',
       'action.regenerate': 'Regenerate',
       'action.more': 'More actions',
+      'action.clear': 'Clear thread',
+      'action.clearing': 'Clearing…',
+      'confirm.clear': 'Delete every message in this thread? Workspaces and the pane state are untouched.',
+      'clear.hint': 'Remove every message in this thread',
+      'note.cleared': 'Thread cleared.',
       'compact.hint': 'Summarize and reset this thread',
       'footer.idea': 'Brainstorming',
       'footer.context': '{percent}% ctx',
@@ -148,6 +153,11 @@ window.__ModuleLoader__.load({
       'action.stopped': '已停止',
       'action.regenerate': '重新生成',
       'action.more': '更多操作',
+      'action.clear': '清空线程',
+      'action.clearing': '清空中…',
+      'confirm.clear': '删除该线程的全部消息？工作区与面板状态不会受影响。',
+      'clear.hint': '移除该线程的全部消息',
+      'note.cleared': '线程已清空。',
       'compact.hint': '总结并重置此线程',
       'footer.idea': '头脑风暴',
       'footer.context': '上下文 {percent}%',
@@ -834,6 +844,7 @@ body[data-ds-dark-theme] .orch-msg[data-role="assistant"] .orch-bubble { border-
       const [liveThreadId, setLiveThreadId] = useState('')
       const [activity, setActivity] = useState('')
       const [confirmCompact, setConfirmCompact] = useState(false)
+      const [confirmClear, setConfirmClear] = useState(false)
       const [copiedId, setCopiedId] = useState('')
       const [copiedBlockKey, setCopiedBlockKey] = useState('')
       const [dispatchingId, setDispatchingId] = useState('')
@@ -935,6 +946,7 @@ body[data-ds-dark-theme] .orch-msg[data-role="assistant"] .orch-bubble { border-
             limits: data.limits ?? {},
             paths: data.paths ?? {},
             sessionContext: data.sessionContext ?? null,
+            contextPercent: data.contextPercent ?? data.sessionContext?.percent ?? null,
             contextThreshold: data.contextThreshold ?? 70,
           })
           return data
@@ -1009,6 +1021,7 @@ body[data-ds-dark-theme] .orch-msg[data-role="assistant"] .orch-bubble { border-
       /** A pending compaction confirmation never follows the user to another thread. */
       useEffect(() => {
         setConfirmCompact(false)
+        setConfirmClear(false)
         setPromoteMenu(false)
         setOverflowMenu(false)
         setModelMenu(false)
@@ -1054,6 +1067,7 @@ body[data-ds-dark-theme] .orch-msg[data-role="assistant"] .orch-bubble { border-
           limits: data.limits ?? {},
           paths: data.paths ?? {},
           sessionContext: data.sessionContext ?? null,
+          contextPercent: data.contextPercent ?? data.sessionContext?.percent ?? null,
           contextThreshold: data.contextThreshold ?? 70,
         })
         return data
@@ -1243,6 +1257,25 @@ body[data-ds-dark-theme] .orch-msg[data-role="assistant"] .orch-bubble { border-
           await refreshBoot(data.thread)
           setSummaryOpen(false)
           setNote(translate('note.compacted'))
+        } catch (cause) {
+          setError(failureText(cause, translate))
+        } finally {
+          setBusy('')
+        }
+      }, [busy, refreshBoot, thread, translate])
+
+      /** Empty the visible thread, keeping its workspace, pane state and model. */
+      const onClearThread = useCallback(async () => {
+        if (thread === null || busy !== '') return
+        setConfirmClear(false)
+        setBusy('clear')
+        setError('')
+        try {
+          const data = await call({ op: 'thread.clear', threadId: thread.id })
+          if (data.thread !== undefined) setThread(data.thread)
+          await refreshBoot(data.thread)
+          setSummaryOpen(false)
+          setNote(translate('note.cleared'))
         } catch (cause) {
           setError(failureText(cause, translate))
         } finally {
@@ -1476,7 +1509,9 @@ body[data-ds-dark-theme] .orch-msg[data-role="assistant"] .orch-bubble { border-
       const messages = thread?.messages ?? []
       const canSend = hasSelection && streaming === false && loading === false
       const lastAssistantId = [...messages].reverse().find(message => message.role === 'assistant')?.id
-      const contextPercent = typeof boot?.sessionContext?.percent === 'number' ? boot.sessionContext.percent : null
+      const contextPercent = typeof boot?.contextPercent === 'number'
+        ? boot.contextPercent
+        : typeof boot?.sessionContext?.percent === 'number' ? boot.sessionContext.percent : null
       // The handoff forwards the files the user attached for the work being
       // discussed, which belong to the latest user message rather than to the
       // assistant reply the button sits under.
@@ -1759,6 +1794,22 @@ body[data-ds-dark-theme] .orch-msg[data-role="assistant"] .orch-bubble { border-
               onClick: onRetry,
             }, translate('error.retry'))),
         projectFormView,
+        confirmClear
+          ? h('div', { className: 'orch-confirm', role: 'group' },
+            h('span', { className: 'orch-confirm-text' }, translate('confirm.clear')),
+            h('button', {
+              type: 'button',
+              className: 'orch-btn',
+              'data-tone': 'danger',
+              disabled: busy === 'clear',
+              onClick: onClearThread,
+            }, busy === 'clear' ? translate('action.clearing') : translate('action.clear')),
+            h('button', {
+              type: 'button',
+              className: 'orch-btn',
+              onClick: () => setConfirmClear(false),
+            }, translate('action.cancel')))
+          : null,
         confirmCompact
           ? h('div', { className: 'orch-confirm', role: 'group' },
             h('span', { className: 'orch-confirm-text' }, translate('confirm.compact')),
@@ -1886,7 +1937,19 @@ body[data-ds-dark-theme] .orch-msg[data-role="assistant"] .orch-bubble { border-
               },
             },
             h('strong', null, translate('action.compact')),
-            h('span', null, translate('compact.hint'))))
+            h('span', null, translate('compact.hint'))),
+            h('button', {
+              type: 'button',
+              role: 'menuitem',
+              className: 'orch-menu-row',
+              disabled: thread === null || busy !== '' || streaming || messages.length === 0,
+              onClick: () => {
+                setOverflowMenu(false)
+                setConfirmClear(true)
+              },
+            },
+            h('strong', null, translate('action.clear')),
+            h('span', null, translate('clear.hint'))))
           : null)
 
       const utilityBar = h('div', { className: 'orch-util' },
@@ -1945,7 +2008,12 @@ body[data-ds-dark-theme] .orch-msg[data-role="assistant"] .orch-bubble { border-
           footerContext === null
             ? null
             : h('span', { className: 'orch-foot-sep', 'aria-hidden': 'true' }, '·'),
-          footerContext === null ? null : h('span', { className: 'orch-foot-meta' }, footerContext)),
+          footerContext === null
+            ? null
+            : h('span', {
+              className: 'orch-foot-meta',
+              title: `Session · ${footerContext}`,
+            }, footerContext)),
         h('div', { className: 'orch-foot-actions' },
           hasSelection === false && models.length > 0
             ? h('span', { className: 'orch-hint' }, translate('header.pickModel'))

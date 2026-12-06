@@ -424,6 +424,76 @@ await test('a handoff forwards the attachment paths', async () => {
   assert(prompt.includes('/etc/passwd') === false, 'a path outside the plugin store was forwarded')
 })
 
+/* ------------------------------------------------------- clear thread -- */
+
+await test('clear thread empties one thread and keeps the pane state and workspaces', async () => {
+  const clearHome = join(home, 'clear-store')
+  const attachments = join(clearHome, 'orchestrator', 'attachments')
+  await mkdir(attachments, { recursive: true })
+  const keepPath = join(attachments, 'att-keep.txt')
+  const dropPath = join(attachments, 'att-drop.txt')
+  await writeFile(keepPath, 'kept\n')
+  await writeFile(dropPath, 'dropped\n')
+  const threadRecord = (id, cwd, messages) => ({
+    id,
+    mode: 'workspace',
+    title: id,
+    workspacePath: cwd,
+    workspaceName: 'alpha',
+    provider: 'demo',
+    model: 'demo-1',
+    routingSessionId: 'session-x',
+    summary: 'old summary',
+    messages,
+    createdAt: 1,
+    updatedAt: 2,
+  })
+  await writeFile(join(clearHome, 'orchestrator', 'threads.v1.json'), JSON.stringify({
+    version: 1,
+    threads: {
+      'th-drop': threadRecord('th-drop', realpathSync(projectA), [
+        { id: 'u1', role: 'user', text: 'old question', at: 1, attachments: [{ id: 'a1', name: 'drop.txt', mimeType: 'text/plain', size: 8, path: dropPath }] },
+        { id: 'a1', role: 'assistant', text: 'old answer', at: 2 },
+      ]),
+      'th-keep': threadRecord('th-keep', realpathSync(projectB), [
+        { id: 'u2', role: 'user', text: 'other question', at: 1 },
+      ]),
+    },
+    settings: { pinned: true },
+    workspaceOpenState: { [realpathSync(projectA)]: true, [realpathSync(projectB)]: false },
+  }))
+
+  const previousHome = process.env.DSH_HOME
+  process.env.DSH_HOME = clearHome
+  try {
+    const clearHost = await mountHost(services, { cacheBust: '?clear=1' })
+    const { json } = await clearHost.post({ op: 'thread.clear', threadId: 'th-drop' })
+    assert(json.ok === true, `clear failed: ${json.error}`)
+    assert(json.cleared === 2, `expected two messages cleared, saw ${json.cleared}`)
+    assert(json.thread.messages.length === 0, 'the thread still holds messages')
+    assert(json.thread.summary === '', 'the summary survived the clear')
+
+    const stored = JSON.parse(await readFile(join(clearHome, 'orchestrator', 'threads.v1.json'), 'utf8'))
+    assert(stored.threads['th-drop'].messages.length === 0, 'the cleared thread was not persisted')
+    assert(stored.threads['th-keep'].messages.length === 1, 'another thread was cleared too')
+    assert(stored.threads['th-keep'].summary === 'old summary', 'another thread lost its summary')
+    assert(stored.workspaceOpenState[realpathSync(projectA)] === true, 'workspaceOpenState was lost')
+    assert(stored.workspaceOpenState[realpathSync(projectB)] === false, 'workspaceOpenState was rewritten')
+    assert(stored.settings.pinned === true, 'settings were lost')
+
+    let removed = false
+    try {
+      await readFile(dropPath)
+    } catch {
+      removed = true
+    }
+    assert(removed === true, 'the cleared message attachment was not deleted')
+    await readFile(keepPath)
+  } finally {
+    process.env.DSH_HOME = previousHome
+  }
+})
+
 await rm(home, { recursive: true, force: true })
 
 /* ------------------------------------------------------------ client tests -- */
@@ -594,6 +664,10 @@ async function mountClient() {
         { type: 'done', message: { id: 'm-2', role: 'assistant', text: 'Done.', at: 3 }, thread: nextThread },
       ]
       return new Response(frames.map(frame => `${JSON.stringify(frame)}\n`).join(''), { status: 200 })
+    }
+    if (body.op === 'thread.clear') {
+      state.thread = { ...state.thread, messages: [], summary: '' }
+      return json({ ok: true, cleared: 2, thread: state.thread, ideaThreads: [] })
     }
     if (body.op === 'dispatch') {
       return json({ ok: true, routedTo: 'existing', sessionId: body.sessionId, contextPercent: 59, threshold: 70, reason: 'ok' })
@@ -815,6 +889,51 @@ await test('sending carries the queued files and clears the strip', async () => 
   const bubbleChips = findAllIn(client.tree(), node => node.props?.className === 'orch-attach orch-attach--bubble')
   assert(bubbleChips.length >= 1, 'the sent message rendered no attachment chips')
   console.log('  bubble chips:', textIn(bubbleChips[0]))
+})
+
+await test('the overflow menu can clear the thread without touching the pane state', async () => {
+  client.calls.length = 0
+  client.render()
+  await client.settle()
+
+  const overflow = findAllIn(client.tree(), node => node.props?.className === 'orch-icon-btn' && node.props?.['aria-label'] === 'action.more')[0]
+  assert(overflow !== undefined, 'the overflow trigger is missing')
+  overflow.props.onClick()
+  await client.settle()
+  const rows = findAllIn(client.tree(), node => node.props?.className === 'orch-menu-row')
+  const clearRow = rows.find(row => String(textIn(row)).includes('action.clear'))
+  assert(clearRow !== undefined, 'Clear thread is not in the overflow menu')
+  console.log('  overflow rows:', rows.map(row => String(textIn(row)).split('(')[0]).join(' | '))
+  clearRow.props.onClick()
+  await client.settle()
+
+  const confirms = findAllIn(client.tree(), node => node.props?.className === 'orch-confirm')
+  assert(confirms.length === 1, 'the clear confirmation did not open')
+  assert(String(textIn(confirms[0])).includes('confirm.clear'), 'the confirmation does not explain what will happen')
+  const danger = findAllIn(client.tree(), node => node.props?.className === 'orch-btn' && node.props?.['data-tone'] === 'danger')[0]
+  assert(danger !== undefined, 'the confirmation has no clear action')
+  danger.props.onClick()
+  await new Promise(resolve => setTimeout(resolve, 25))
+  client.render()
+  await client.settle()
+
+  const request = client.calls.find(call => call.op === 'thread.clear')
+  assert(request !== undefined, 'the clear never reached the host')
+  assert(request.threadId === 'th-1', `unexpected thread cleared: ${request.threadId}`)
+  assert(findAllIn(client.tree(), node => node.props?.className === 'orch-msg').length === 0,
+    'messages are still rendered after the clear')
+  const note = findAllIn(client.tree(), node => node.props?.className === 'orch-note')[0]
+  assert(note !== undefined && String(textIn(note)).includes('note.cleared'), 'the clear produced no feedback')
+  assert(client.calls.some(call => call.op === 'workspaceOpen') === false, 'clearing touched the pane state')
+})
+
+await test('the footer context indicator carries a session tooltip', async () => {
+  client.render()
+  await client.settle()
+  const meta = findAllIn(client.tree(), node => node.props?.className === 'orch-foot-meta')[0]
+  assert(meta !== undefined, 'the context indicator is missing from the footer')
+  console.log('  context tooltip:', JSON.stringify(meta.props.title))
+  assert(String(meta.props.title).startsWith('Session · '), `unexpected tooltip: ${meta.props.title}`)
 })
 
 /* ----------------------------------------------------------------- output -- */

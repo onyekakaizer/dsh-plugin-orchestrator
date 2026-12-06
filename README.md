@@ -28,6 +28,10 @@ title bar inside the panel. Everything lives in the composer block at the bottom
 - **Compact thread**: from the overflow menu and after a confirmation, summarize the thread with
   the selected model, keep the summary as a collapsible carry-over banner, and reset the
   transcript.
+- **Clear thread**: also in the overflow menu, it deletes every message in the visible Workspace
+  or Idea thread and removes the attachment files those messages owned. The thread record, its
+  model selection, the per-workspace pane state, settings and every other thread are untouched,
+  and no workspace folder is written to.
 
 ### Workspace mode
 
@@ -131,8 +135,9 @@ already is:
 
 The reading comes from the profile's `ctx.tokenMeter.contextPressure(session)`
 (`pressureTokens / contextWindow`). `state.get` returns it as `sessionContext`
-(`{ percent, pressureTokens, contextWindow }`, `percent: null` when it cannot be measured) along
-with `contextThreshold`, and the Workspace footer shows it as `Demo project · 59% ctx`. The
+(`{ percent, pressureTokens, contextWindow }`, `percent: null` when it cannot be measured), as a
+flat `contextPercent`, and with `contextThreshold`. The Workspace footer shows it as
+`Demo project · 59% ctx`, its tooltip spells out `Session · 59% ctx`. The
 handoff tooltip carries the same number, and after a dispatch the status line says whether the
 prompt stayed (`Sent to the current session (59% ctx)`) or moved (`Started a fresh session in
 this workspace — the previous one was 82% full`).

@@ -16,7 +16,7 @@
 import { execFile } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { realpathSync, statSync } from 'node:fs'
-import { mkdir, readdir, readFile, rename, stat, writeFile } from 'node:fs/promises'
+import { mkdir, readdir, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises'
 import { basename, isAbsolute, join, relative, resolve } from 'node:path'
 import { homedir } from 'node:os'
 
@@ -132,6 +132,7 @@ async function respond(ctx, log, store, running, config, req, res) {
         paths: { projectsRoot: defaultProjectsRoot() },
         workspaceOpen: workspace === undefined ? false : store.isWorkspaceOpen(workspace.path),
         sessionContext: contextUsage(services, body.sessionId ?? body.activeSessionId),
+        contextPercent: contextUsage(services, body.sessionId ?? body.activeSessionId)?.percent ?? null,
         contextThreshold: clampInteger(config.contextThreshold, 1, 100, DEFAULT_CONFIG.contextThreshold),
       })
       return
@@ -403,6 +404,20 @@ async function respond(ctx, log, store, running, config, req, res) {
         appendUser: true,
         attachments,
       })
+      return
+    }
+    case 'thread.clear': {
+      await store.load()
+      const thread = store.thread(body.threadId)
+      if (thread === undefined) {
+        sendJson(res, 404, { ok: false, error: 'thread not found' })
+        return
+      }
+      const cleared = await clearThreadMessages(store, thread)
+      thread.summary = ''
+      thread.updatedAt = Date.now()
+      await store.save()
+      sendJson(res, 200, { ok: true, cleared, thread: toView(thread), ideaThreads: listIdeaThreads(store) })
       return
     }
     case 'regenerate': {
@@ -2023,6 +2038,33 @@ function truncateText(text, limit) {
   if (typeof text !== 'string') return ''
   if (text.length <= limit) return text
   return `${text.slice(0, limit)}\n… truncated (${text.length - limit} more characters)`
+}
+
+/**
+ * Empty one thread and delete the attachment files it owned.
+ *
+ * Only the thread's transcript, its summary, and files inside the plugin's own
+ * attachment directory are touched: workspaces, `workspaceOpenState`, settings,
+ * and every other thread are left exactly as they were.
+ * @param store - thread store owning the attachments directory.
+ * @param thread - thread to clear.
+ * @returns how many messages were removed.
+ */
+async function clearThreadMessages(store, thread) {
+  const cleared = thread.messages.length
+  const directory = store.attachmentDir()
+  for (const message of thread.messages) {
+    for (const attachment of Array.isArray(message.attachments) ? message.attachments : []) {
+      if (typeof attachment?.path !== 'string' || attachment.path.startsWith(`${directory}/`) === false) continue
+      try {
+        await unlink(attachment.path)
+      } catch {
+        /* an already-missing file is fine */
+      }
+    }
+  }
+  thread.messages = []
+  return cleared
 }
 
 /**
