@@ -19,7 +19,7 @@ window.__ModuleLoader__.load({
   factory(require) {
     const React = require('react')
     const h = React.createElement
-    const { useCallback, useEffect, useMemo, useRef, useState } = React
+    const { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } = React
 
     /** This tab type's implementation id, also the key of its slot bodies. */
     const TAB_ID = 'dsh-plugin-orchestrator'
@@ -39,6 +39,10 @@ window.__ModuleLoader__.load({
     const COLD_START_RETRIES = 2
     /** Backoff unit for those attempts, in milliseconds. */
     const COLD_START_RETRY_MS = 350
+    /** Compact composer height, about two lines. */
+    const COMPOSER_MIN_HEIGHT = 48
+    /** Tallest the composer grows before it scrolls internally. */
+    const COMPOSER_MAX_HEIGHT = 180
 
     /* ------------------------------------------------------------ copy -- */
 
@@ -409,7 +413,8 @@ body[data-ds-dark-theme] .orch-code-head { border-bottom-color:var(--dsw-alias-b
 .orch-foot-sep { color:var(--dsw-alias-label-tertiary); }
 .orch-foot-meta { flex:0 0 auto; color:var(--dsw-alias-label-tertiary); }
 .orch-foot-actions { display:flex; align-items:center; gap:6px; flex:0 0 auto; margin-left:auto; }
-.orch-input { width:100%; min-height:58px; max-height:150px; resize:vertical; font:inherit; font-size:13px; line-height:1.5; padding:8px 10px; border-radius:10px; border:1px solid var(--dsw-alias-border-l1); background:var(--dsw-alias-bg-layer-1); color:var(--dsw-alias-label-primary); }
+.orch-input { width:100%; height:48px; min-height:48px; max-height:180px; resize:none; overflow-y:hidden; font:inherit; font-size:13px; line-height:1.5; padding:6px 10px; border-radius:10px; border:1px solid var(--dsw-alias-border-l1); background:var(--dsw-alias-bg-layer-1); color:var(--dsw-alias-label-primary); transition:height .12s ease, border-color .12s ease; }
+.orch-input[data-clamped="true"] { overflow-y:auto; }
 .orch-input::placeholder { color:var(--dsw-alias-label-tertiary); }
 .orch-input:focus { outline:none; border-color:var(--dsw-alias-brand-primary); }
 .orch-composer-row { display:flex; align-items:center; gap:8px; }
@@ -1034,6 +1039,7 @@ body[data-ds-dark-theme] .orch-code-head { border-bottom-color:var(--dsw-alias-b
       const scrollRef = useRef(null)
       const commitRenameRef = useRef('')
       const sendRef = useRef(null)
+      const textareaRef = useRef(null)
       const stopRef = useRef(null)
       const focusStopRef = useRef(false)
       const onboardedRef = useRef('')
@@ -1043,6 +1049,32 @@ body[data-ds-dark-theme] .orch-code-head { border-bottom-color:var(--dsw-alias-b
         writeUi(patch)
         setUi(current => ({ ...current, ...patch }))
       }, [])
+
+      /**
+       * Fit the composer to its content, then clamp and scroll at the cap.
+       * @param node - the textarea, when mounted.
+       * @param value - its current draft.
+       */
+      const resizeComposer = useCallback((node, value) => {
+        if (node === null || node === undefined || node.style === undefined) return
+        if (value === '') {
+          node.style.height = `${COMPOSER_MIN_HEIGHT}px`
+          if (node.dataset !== undefined) node.dataset.clamped = 'false'
+          return
+        }
+        // Reset first so scrollHeight reflects the content, not the old height.
+        node.style.height = 'auto'
+        const border = Math.max(0, (node.offsetHeight ?? 0) - (node.clientHeight ?? 0))
+        const content = Math.max(0, (node.scrollHeight ?? 0) + border)
+        const height = Math.max(COMPOSER_MIN_HEIGHT, Math.min(COMPOSER_MAX_HEIGHT, content))
+        node.style.height = `${height}px`
+        if (node.dataset !== undefined) node.dataset.clamped = content > COMPOSER_MAX_HEIGHT ? 'true' : 'false'
+      }, [])
+
+      /** Re-measure after any draft change, including programmatic restores. */
+      useLayoutEffect(() => {
+        resizeComposer(textareaRef.current, draft)
+      }, [draft, resizeComposer])
 
       const ideaThreads = boot?.ideaThreads ?? []
       const workspaceThread = boot?.workspaceThread ?? null
@@ -1364,7 +1396,10 @@ body[data-ds-dark-theme] .orch-code-head { border-bottom-color:var(--dsw-alias-b
         }
         const text = String(rawText ?? '').trim()
         if (text === '' && attachmentQueue.length === 0) return
-        if (options.clearDraft !== false) setDraft('')
+        if (options.clearDraft !== false) {
+          setDraft('')
+          resizeComposer(textareaRef.current, '')
+        }
         const outgoing = attachmentQueue.map(item => ({
           name: item.name,
           mimeType: item.mimeType,
@@ -1384,7 +1419,7 @@ body[data-ds-dark-theme] .orch-code-head { border-bottom-color:var(--dsw-alias-b
           restoreDraft: options.restoreDraft !== false,
           clearAttachments: outgoing.length > 0,
         })
-      }, [getActiveSessionId, runTurn, sessionId, streaming, thread, translate])
+      }, [getActiveSessionId, resizeComposer, runTurn, sessionId, streaming, thread, translate])
 
       /** Send the composer draft. */
       const onSend = useCallback(() => { void submitText(draft) }, [draft, submitText])
@@ -2291,12 +2326,18 @@ body[data-ds-dark-theme] .orch-code-head { border-bottom-color:var(--dsw-alias-b
         utilityBar,
         attachmentStrip,
         h('textarea', {
+          ref: textareaRef,
           className: 'orch-input',
           value: draft,
           placeholder: ui.mode === 'idea' ? translate('placeholder.idea') : translate('placeholder.workspace'),
           'aria-label': ui.mode === 'idea' ? translate('placeholder.idea') : translate('placeholder.workspace'),
           disabled: thread === null,
-          onChange: event => setDraft(event.target.value),
+          onChange: event => {
+            const value = event.target.value
+            textareaRef.current = event.target
+            resizeComposer(event.target, value)
+            setDraft(value)
+          },
           onKeyDown: onComposerKeyDown,
         }),
         composerFooter)

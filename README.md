@@ -25,6 +25,9 @@ title bar inside the panel. Everything lives in the composer block at the bottom
   current one with a checkmark and closing on selection, Escape, or an outside press. The
   choice is stored on the thread, so a workspace thread and an idea thread can run on
   different models.
+- **Composer**: a compact two-line textarea that grows with typed or pasted multi-line prompts up
+  to 180 px, then scrolls inside itself. It returns to the compact height when a message is sent
+  or cleared, and re-measures after a draft restore.
 - **Compact thread**: from the overflow menu and after a confirmation, summarize the thread with
   the selected model, keep the summary as a collapsible carry-over banner, and reset the
   transcript.

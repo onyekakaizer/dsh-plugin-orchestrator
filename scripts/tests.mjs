@@ -1109,6 +1109,19 @@ async function mountClient(options = {}) {
     if (hooks[index] === undefined) hooks[index] = { value: { current: initial } }
     return hooks[index].value
   }
+  // One persistent fake textarea node so autosize measurements survive renders,
+  // just like the real DOM node React keeps.
+  const composerNode = {
+    type: 'textarea',
+    props: {},
+    children: [],
+    style: {},
+    dataset: {},
+    scrollHeight: 0,
+    offsetHeight: 48,
+    clientHeight: 46,
+    value: '',
+  }
   const React = {
     Fragment: Symbol('Fragment'),
     createElement(type, props, ...children) {
@@ -1116,7 +1129,17 @@ async function mountClient(options = {}) {
         const flat = children.length === 0 ? undefined : children.length === 1 ? children[0] : children
         return type({ ...(props ?? {}), children: flat })
       }
-      return { type, props: props ?? {}, children }
+      const element = { type, props: props ?? {}, children }
+      if (type === 'textarea' && element.props.className === 'orch-input') {
+        composerNode.props = element.props
+        composerNode.children = children
+        composerNode.value = typeof element.props.value === 'string' ? element.props.value : ''
+        if (element.props.ref !== undefined && typeof element.props.ref === 'object') {
+          element.props.ref.current = composerNode
+        }
+        return composerNode
+      }
+      return element
     },
     useState,
     useEffect,
@@ -1615,6 +1638,79 @@ await test('a fresh workspace thread starts its onboarding turn automatically', 
   assert(request.sessionId === 'session-1', 'onboarding lost the on-screen session id')
   const done = findAllIn(emptyClient.tree(), node => node.props?.className === 'orch-msg')
   assert(done.length >= 1, 'the onboarding answer never rendered')
+})
+
+/* ------------------------------------------------------ composer size -- */
+
+const composerClient = await mountClient()
+await composerClient.settle()
+const composerNode = () => findAllIn(
+  composerClient.tree(),
+  node => node.type === 'textarea' && node.props?.className === 'orch-input',
+)[0]
+
+await test('the composer starts compact and grows with multi-line input', async () => {
+  const node = composerNode()
+  assert(node !== undefined, 'the composer textarea is missing')
+  assert(node.style.height === '48px', `the composer did not start compact: ${node.style.height}`)
+
+  node.value = 'First line\nSecond line\nThird line'
+  node.scrollHeight = 120
+  node.props.onChange({ target: node })
+  await composerClient.settle()
+
+  const grown = composerNode()
+  assert(parseInt(grown.style.height, 10) === 122, `the composer did not grow to its content: ${grown.style.height}`)
+  assert(grown.dataset.clamped === 'false', 'a mid-size draft was marked as clamped')
+
+  const style = findAllIn(composerClient.tree(), node => node.type === 'style')[0]
+  const css = textIn(style)
+  assert(css.includes('min-height:48px'), 'the compact composer height is not set')
+  assert(css.includes('max-height:180px'), 'the composer has no maximum height')
+  assert(css.includes('overflow-y:hidden'), 'the compact composer does not hide its overflow')
+  assert(css.includes('resize:none'), 'the composer is still manually resizable')
+  assert(css.includes('.orch-input[data-clamped="true"]'), 'the composer has no clamped state')
+  assert(css.includes('overflow-y:auto'), 'the clamped composer does not scroll')
+})
+
+await test('the composer clamps at its maximum and scrolls internally', async () => {
+  const node = composerNode()
+  node.value = 'Long line\n'.repeat(40)
+  node.scrollHeight = 500
+  node.props.onChange({ target: node })
+  await composerClient.settle()
+
+  const clamped = composerNode()
+  assert(parseInt(clamped.style.height, 10) === 180, `the composer passed its maximum: ${clamped.style.height}`)
+  assert(clamped.dataset.clamped === 'true', 'the composer did not activate its scroll state')
+})
+
+await test('sending or clearing resets the composer to its compact height', async () => {
+  const node = composerNode()
+  node.value = ''
+  node.scrollHeight = 500
+  node.props.onChange({ target: node })
+  await composerClient.settle()
+  assert(parseInt(composerNode().style.height, 10) === 48, 'clearing did not reset the composer height')
+  assert(composerNode().dataset.clamped === 'false', 'clearing left the composer clamped')
+
+  const grown = composerNode()
+  grown.value = 'A prompt that will be sent\nwith a second line'
+  grown.scrollHeight = 140
+  grown.props.onChange({ target: grown })
+  await composerClient.settle()
+  assert(parseInt(composerNode().style.height, 10) === 142, 'the second draft did not grow')
+  composerClient.render()
+  await composerClient.settle()
+  const send = findAllIn(composerClient.tree(), node => node.props?.className === 'orch-send').at(-1)
+  assert(send !== undefined, 'the send control is missing')
+  send.props.onClick()
+  await new Promise(resolve => setTimeout(resolve, 40))
+  composerClient.render()
+  await composerClient.settle()
+  assert(composerNode().value === '', 'sending did not clear the textarea value')
+  assert(parseInt(composerNode().style.height, 10) === 48, 'sending did not reset the composer height')
+  assert(composerNode().dataset.clamped === 'false', 'sending left the composer clamped')
 })
 
 /* ------------------------------------------------- code block cards -- */
