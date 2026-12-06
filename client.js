@@ -31,6 +31,10 @@ window.__ModuleLoader__.load({
     const NS = 'orchestrator'
     /** Browser-local presentation state; threads live on the Host. */
     const UI_KEY = 'dsh.orchestrator.ui.v1'
+    /** Cold-start attempts to resolve an already-open workspace. */
+    const COLD_START_RETRIES = 2
+    /** Backoff unit for those attempts, in milliseconds. */
+    const COLD_START_RETRY_MS = 350
 
     /* ------------------------------------------------------------ copy -- */
 
@@ -204,10 +208,21 @@ window.__ModuleLoader__.load({
 .orch-btn[data-tone="accent"] { border-color:var(--dsw-alias-brand-primary); color:var(--dsw-alias-brand-primary); background:transparent; }
 .orch-btn[data-tone="accent"]:hover:not(:disabled) { background:var(--dsw-alias-interactive-bg-hover-accent); }
 .orch-btn[data-tone="danger"] { border-color:var(--dsw-alias-state-error-primary); color:var(--dsw-alias-state-error-primary); background:transparent; }
-.orch-select { appearance:none; font:inherit; font-size:11px; padding:4px 20px 4px 8px; border-radius:8px; border:1px solid var(--dsw-alias-border-l1); background:var(--dsw-alias-bg-layer-1); color:var(--dsw-alias-label-secondary); min-width:0; max-width:150px; cursor:pointer; }
-.orch-select:disabled { opacity:.6; cursor:default; }
-.orch-select-wrap { position:relative; display:inline-flex; align-items:center; flex:0 0 auto; }
-.orch-select-wrap svg { position:absolute; right:6px; pointer-events:none; color:var(--dsw-alias-menu-icon); }
+.orch-model-anchor { position:relative; display:inline-flex; align-items:center; flex:0 0 auto; min-width:0; }
+.orch-model-trigger { appearance:none; display:inline-flex; align-items:center; gap:4px; max-width:150px; min-width:0; font:inherit; font-size:11px; line-height:1; padding:5px 7px; border-radius:8px; border:1px solid transparent; background:transparent; color:var(--dsw-alias-label-secondary); cursor:pointer; }
+.orch-model-trigger:hover:not(:disabled) { background:var(--dsw-alias-interactive-bg-hover); color:var(--dsw-alias-label-primary); }
+.orch-model-trigger:focus-visible { outline:2px solid var(--dsw-alias-brand-primary); outline-offset:1px; }
+.orch-model-trigger:disabled { opacity:.55; cursor:default; }
+.orch-model-trigger svg { flex:0 0 auto; color:var(--dsw-alias-menu-icon); }
+.orch-model-label { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.orch-model-menu { position:absolute; right:0; bottom:calc(100% + 6px); z-index:40; min-width:210px; max-width:min(280px, 90vw); max-height:260px; overflow-y:auto; display:flex; flex-direction:column; gap:1px; padding:4px; border-radius:10px; border:1px solid var(--dsw-alias-border-l2); background:var(--dsw-alias-bg-overlay); }
+.orch-model-group { padding:4px 8px 2px; font-size:10px; font-weight:600; letter-spacing:.06em; text-transform:uppercase; color:var(--dsw-alias-label-tertiary); }
+.orch-model-row { display:flex; align-items:center; gap:6px; width:100%; min-width:0; text-align:left; padding:5px 8px; border-radius:8px; border:1px solid transparent; background:transparent; color:var(--dsw-alias-label-primary); font:inherit; font-size:12px; line-height:1.3; cursor:pointer; }
+.orch-model-row:hover { background:var(--dsw-alias-interactive-bg-hover); }
+.orch-model-row[data-active="true"] { background:var(--dsw-alias-interactive-bg-active); }
+.orch-model-row:focus-visible { outline:2px solid var(--dsw-alias-brand-primary); outline-offset:1px; }
+.orch-model-check { flex:0 0 auto; display:inline-flex; align-items:center; justify-content:center; width:12px; color:var(--dsw-alias-brand-primary); }
+.orch-model-name { flex:1 1 auto; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .orch-main { display:flex; flex-direction:column; flex:1 1 auto; min-width:0; min-height:0; }
 .orch-split { display:flex; flex-direction:row; flex:1 1 auto; min-width:0; min-height:0; padding-top:0; border-top:1px solid var(--dsw-alias-border-l1); }
 .orch-rail { flex:0 0 200px; width:200px; display:flex; flex-direction:column; min-height:0; border-left:1px solid var(--dsw-alias-border-l1); background:var(--dsw-alias-bg-layer-1); }
@@ -674,7 +689,7 @@ body[data-ds-dark-theme] .orch-msg[data-role="assistant"] .orch-bubble { border-
      * @param props - framework-injected `sessionId`, copy, and the Host bridge.
      */
     function OrchestratorPanel(props) {
-      const { sessionId, translate, openWorkspace } = props
+      const { sessionId, translate, openWorkspace, getActiveSessionId } = props
       const remote = props.remote
       const [ui, setUi] = useState(readUi)
       const [boot, setBoot] = useState(null)
@@ -700,9 +715,11 @@ body[data-ds-dark-theme] .orch-msg[data-role="assistant"] .orch-bubble { border-
       const [railAuto, setRailAuto] = useState(false)
       const [promoteMenu, setPromoteMenu] = useState(false)
       const [overflowMenu, setOverflowMenu] = useState(false)
+      const [modelMenu, setModelMenu] = useState(false)
       const [projectForm, setProjectForm] = useState(null)
       const [creatingProject, setCreatingProject] = useState(false)
       const abortRef = useRef(null)
+      const modelRef = useRef(null)
       const rootRef = useRef(null)
       const scrollRef = useRef(null)
       const commitRenameRef = useRef('')
@@ -723,8 +740,16 @@ body[data-ds-dark-theme] .orch-msg[data-role="assistant"] .orch-bubble { border-
       const bootstrap = useCallback(async () => {
         setLoading(true)
         setError('')
+        const request = { op: 'bootstrap', sessionId, activeSessionId: getActiveSessionId?.() }
         try {
-          const data = await call({ op: 'bootstrap', sessionId })
+          let data = await call(request)
+          // A cold launch can render the panel before the Host has the Session
+          // open, so an unresolved workspace is retried briefly instead of
+          // staying "No workspace" until the user switches away and back.
+          for (let attempt = 0; attempt < COLD_START_RETRIES && data.workspace == null; attempt += 1) {
+            await new Promise(resolve => globalThis.setTimeout(resolve, COLD_START_RETRY_MS * (attempt + 1)))
+            data = await call({ ...request, activeSessionId: getActiveSessionId?.() })
+          }
           setBoot({
             workspace: data.workspace ?? null,
             workspaceThread: data.workspaceThread ?? null,
@@ -741,7 +766,7 @@ body[data-ds-dark-theme] .orch-msg[data-role="assistant"] .orch-bubble { border-
         } finally {
           setLoading(false)
         }
-      }, [sessionId])
+      }, [getActiveSessionId, sessionId])
 
       useEffect(() => { void bootstrap() }, [bootstrap])
 
@@ -776,6 +801,26 @@ body[data-ds-dark-theme] .orch-msg[data-role="assistant"] .orch-bubble { border-
         // `boot` identity changes only after a Host round-trip or a mutation.
       }, [boot, ui.mode, ui.activeIdeaId, setPresentation])
 
+      /** Close the model popover on an outside press or Escape. */
+      useEffect(() => {
+        if (modelMenu === false) return undefined
+        const onPointerDown = (event) => {
+          const anchor = modelRef.current
+          if (anchor !== null && typeof anchor.contains === 'function' && anchor.contains(event.target)) return
+          setModelMenu(false)
+        }
+        const onKeyDown = (event) => {
+          if (event.key !== 'Escape') return
+          setModelMenu(false)
+        }
+        globalThis.document?.addEventListener?.('mousedown', onPointerDown, true)
+        globalThis.document?.addEventListener?.('keydown', onKeyDown, true)
+        return () => {
+          globalThis.document?.removeEventListener?.('mousedown', onPointerDown, true)
+          globalThis.document?.removeEventListener?.('keydown', onKeyDown, true)
+        }
+      }, [modelMenu])
+
       /** Keep the transcript pinned to its newest row. */
       useEffect(() => {
         const node = scrollRef.current
@@ -788,6 +833,7 @@ body[data-ds-dark-theme] .orch-msg[data-role="assistant"] .orch-bubble { border-
         setConfirmCompact(false)
         setPromoteMenu(false)
         setOverflowMenu(false)
+        setModelMenu(false)
         setProjectForm(null)
       }, [thread?.id, ui.mode])
 
@@ -833,34 +879,19 @@ body[data-ds-dark-theme] .orch-msg[data-role="assistant"] .orch-bubble { border-
         return data
       }, [sessionId])
 
-      const modelValue = thread === null ? '' : `${thread.provider ?? ''}\u0000${thread.model ?? ''}`
+      const modelKey = thread === null ? '' : `${thread.provider ?? ''}\u0000${thread.model ?? ''}`
+      const hasSelection = modelKey !== '' && modelKey !== '\u0000'
+      const currentModelLabel = useMemo(() => {
+        if (thread === null || hasSelection === false) return null
+        const group = models.find(entry => entry.id === thread.provider)
+        return group?.models?.find(entry => entry.id === thread.model)?.name ?? thread.model
+      }, [hasSelection, models, thread])
 
-      const modelOptions = useMemo(() => {
-        const groups = []
-        let known = false
-        for (const provider of models) {
-          const options = []
-          for (const model of provider.models ?? []) {
-            const value = `${provider.id}\u0000${model.id}`
-            if (value === modelValue) known = true
-            options.push(h('option', { key: `${provider.id}/${model.id}`, value }, model.name ?? model.id))
-          }
-          groups.push(h('optgroup', { key: provider.id, label: provider.name ?? provider.id }, options))
-        }
-        // A saved selection can outlive its catalog entry; keep it visible and selectable.
-        if (!known && modelValue !== '' && modelValue !== '\u0000') {
-          const [provider, model] = modelValue.split('\u0000')
-          groups.unshift(h('optgroup', { key: '__current', label: provider }, h('option', { value: modelValue },
-            model)))
-        }
-        return groups
-      }, [modelValue, models])
-
-      /** Apply one selection from the model picker. */
-      const onModelChange = useCallback(async (event) => {
-        const raw = event.target.value
-        if (raw === '' || thread === null) return
-        const [provider, model] = raw.split('\u0000')
+      /** Apply one selection from the model popover. */
+      const onModelChange = useCallback(async (provider, model) => {
+        setModelMenu(false)
+        if (typeof provider !== 'string' || typeof model !== 'string' || thread === null) return
+        if (provider === thread.provider && model === thread.model) return
         setBusy('model')
         try {
           const data = await call({ op: 'setModel', threadId: thread.id, provider, model })
@@ -968,12 +999,12 @@ body[data-ds-dark-theme] .orch-msg[data-role="assistant"] .orch-bubble { border-
         const text = String(rawText ?? '').trim()
         if (text === '') return
         if (options.clearDraft !== false) setDraft('')
-        await runTurn({ op: 'send', threadId: thread.id, text, sessionId }, {
+        await runTurn({ op: 'send', threadId: thread.id, text, sessionId, activeSessionId: getActiveSessionId?.() }, {
           sentThreadId: thread.id,
           text,
           restoreDraft: options.restoreDraft !== false,
         })
-      }, [runTurn, sessionId, streaming, thread, translate])
+      }, [getActiveSessionId, runTurn, sessionId, streaming, thread, translate])
 
       /** Send the composer draft. */
       const onSend = useCallback(() => { void submitText(draft) }, [draft, submitText])
@@ -986,11 +1017,11 @@ body[data-ds-dark-theme] .orch-msg[data-role="assistant"] .orch-bubble { border-
       /** Re-run the last prompt, dropping the answer it replaces. */
       const onRegenerate = useCallback(async () => {
         if (thread === null || streaming) return
-        await runTurn({ op: 'regenerate', threadId: thread.id, sessionId }, {
+        await runTurn({ op: 'regenerate', threadId: thread.id, sessionId, activeSessionId: getActiveSessionId?.() }, {
           sentThreadId: thread.id,
           restoreDraft: false,
         })
-      }, [runTurn, sessionId, streaming, thread])
+      }, [getActiveSessionId, runTurn, sessionId, streaming, thread])
 
       /** The error banner's Retry: re-run the failed prompt in place. */
       const onRetry = useCallback(() => {
@@ -1229,7 +1260,6 @@ body[data-ds-dark-theme] .orch-msg[data-role="assistant"] .orch-bubble { border-
         ?? (thread?.workspacePath ? thread.workspacePath.split('/').filter(Boolean).pop() : undefined)
 
       const messages = thread?.messages ?? []
-      const hasSelection = modelValue !== '' && modelValue !== '\u0000'
       const canSend = hasSelection && streaming === false && loading === false
       const lastAssistantId = [...messages].reverse().find(message => message.role === 'assistant')?.id
       const railCollapsed = railAuto || ui.railOpen === false
@@ -1252,20 +1282,46 @@ body[data-ds-dark-theme] .orch-msg[data-role="assistant"] .orch-bubble { border-
           onClick: () => setPresentation({ mode: 'idea' }),
         }, translate('mode.idea')))
 
-      /** Model picker, docked beside Send in the composer footer. */
-      const modelSelect = h('span', { className: 'orch-select-wrap' },
-        h('select', {
-          className: 'orch-select',
-          value: modelValue,
-          disabled: models.length === 0 || thread === null || busy === 'model',
-          title: translate('header.model'),
+      /**
+       * Model picker: a compact trigger with an upward popover, matching the
+       * Promote and overflow menus instead of a native select.
+       */
+      const modelSelect = h('span', { className: 'orch-model-anchor', ref: modelRef },
+        h('button', {
+          type: 'button',
+          className: 'orch-model-trigger',
+          'aria-haspopup': 'menu',
+          'aria-expanded': modelMenu,
           'aria-label': translate('header.model'),
-          onChange: onModelChange,
+          title: translate('header.model'),
+          disabled: models.length === 0 || thread === null || busy === 'model',
+          onClick: () => {
+            setPromoteMenu(false)
+            setOverflowMenu(false)
+            setModelMenu(value => !value)
+          },
         },
-        hasSelection ? null : h('option', { value: '' },
-          models.length === 0 ? translate('header.noModels') : translate('header.model')),
-        modelOptions),
-        h(Chevron))
+        h('span', { className: 'orch-model-label' }, currentModelLabel ?? translate('header.model')),
+        h(Chevron)),
+        modelMenu
+          ? h('div', { className: 'orch-model-menu', role: 'menu', 'aria-label': translate('header.model') },
+            models.length === 0
+              ? h('div', { className: 'orch-model-group' }, translate('header.noModels'))
+              : models.map(group => h(React.Fragment, { key: group.id },
+                h('div', { className: 'orch-model-group' }, group.name ?? group.id),
+                (group.models ?? []).map(entry => h('button', {
+                  key: `${group.id}/${entry.id}`,
+                  type: 'button',
+                  role: 'menuitemradio',
+                  className: 'orch-model-row',
+                  'data-active': group.id === thread?.provider && entry.id === thread?.model ? 'true' : 'false',
+                  'aria-checked': group.id === thread?.provider && entry.id === thread?.model,
+                  onClick: () => { void onModelChange(group.id, entry.id) },
+                },
+                h('span', { className: 'orch-model-check' },
+                  group.id === thread?.provider && entry.id === thread?.model ? h(MiniIcon, { name: 'check' }) : null),
+                h('span', { className: 'orch-model-name' }, entry.name ?? entry.id))))))
+          : null)
 
       const railRow = (entry) => h('div', {
         key: entry.id,
@@ -1685,6 +1741,18 @@ body[data-ds-dark-theme] .orch-msg[data-role="assistant"] .orch-bubble { border-
         }
         return service.openWorkspace(workspaceId)
       }
+      /**
+       * Read the Session the right sidebar currently renders.
+       * @returns the on-screen Session id, or undefined before the first bind.
+       */
+      const getActiveSessionId = () => {
+        const service = ctx.get('sidebarRight')
+        try {
+          return service?.mounted?.getSnapshot?.()
+        } catch {
+          return undefined
+        }
+      }
       const dictionaries = [[ 'en', EN ], [ 'zh', ZH ]]
       for (const [locale, dictionary] of dictionaries) {
         ctx.effect(() => ctx.locale.register(NS, locale, dictionary), `orchestrator: ${locale} dictionary`)
@@ -1707,7 +1775,7 @@ body[data-ds-dark-theme] .orch-msg[data-role="assistant"] .orch-bubble { border-
         name: 'sidebar.right.pane.tab',
         key: TAB_ID,
         locale: NS,
-        inject: sessionId => ({ sessionId, translate, remote: ctx.remote, openWorkspace }),
+        inject: sessionId => ({ sessionId, translate, remote: ctx.remote, openWorkspace, getActiveSessionId }),
       }, OrchestratorPanel)), 'orchestrator: tab body')
 
       ctx.effect(() => ctx.slots.inject('sidebar.right.pane.tab.title', () => ctx.slots.register({

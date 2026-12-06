@@ -21,7 +21,9 @@ title bar inside the panel. Everything lives in the composer block at the bottom
   `⋯` overflow menu holding **Compact thread** on the right.
 - **Footer** (below the composer): the active context on the left (`Profilo` in Workspace mode
   or `Brainstorming` in Idea mode) and, on the right, the **model picker** next to **Send**.
-  The choice is stored on the thread, so a workspace thread and an idea thread can run on
+  The picker is an upward popover listing every configured provider and model, marking the
+  current one with a checkmark and closing on selection, Escape, or an outside press. The
+  choice is stored on the thread, so a workspace thread and an idea thread can run on
   different models.
 - **Compact thread**: from the overflow menu and after a confirmation, summarize the thread with
   the selected model, keep the summary as a collapsible carry-over banner, and reset the
@@ -56,6 +58,9 @@ title bar inside the panel. Everything lives in the composer block at the bottom
 - The selected model also sees lightweight project context each turn: the workspace name and
   root, the recent sessions in that workspace with their state, and the tail of the active
   session (secondary to the directory itself).
+- The workspace is resolved on every request from the on-screen session — live first, then the
+  persisted session catalog — so a cold launch that renders the panel before the Session is open
+  still lands on the already-selected workspace instead of showing `No workspace`.
 - **Two levels of copy.** The action bar under a reply copies the whole message — prose and
   code. Each fenced block also carries its own copy control in its top-right corner, revealed on
   hover (always visible on touch), which copies only that block.

@@ -106,12 +106,16 @@ async function respond(ctx, log, store, running, config, req, res) {
     sessionTitle: ctx.get('sessionTitle'),
     agentDefaultModel: ctx.get('agentDefaultModel'),
     workspaceRegistry: ctx.get('workspaceRegistry'),
+    sessionQuery: ctx.get('sessionQuery'),
   }
 
   switch (op) {
+    // `state` and `state.get` are accepted spellings of the same read.
+    case 'state':
+    case 'state.get':
     case 'bootstrap': {
       await store.load()
-      const workspace = resolveWorkspace(services, body.sessionId)
+      const workspace = await resolveWorkspace(services, body.sessionId, body.activeSessionId)
       const workspaceThread = workspace === undefined
         ? null
         : toView(await ensureWorkspaceThread(store, workspace, defaultSelection(services)))
@@ -129,7 +133,7 @@ async function respond(ctx, log, store, running, config, req, res) {
     }
     case 'workspaceThread': {
       await store.load()
-      const workspace = resolveWorkspace(services, body.sessionId)
+      const workspace = await resolveWorkspace(services, body.sessionId, body.activeSessionId)
       if (workspace === undefined) {
         sendJson(res, 200, { ok: true, workspace: null, thread: null })
         return
@@ -231,7 +235,7 @@ async function respond(ctx, log, store, running, config, req, res) {
         sendJson(res, 404, { ok: false, error: 'thread not found' })
         return
       }
-      const workspace = resolveWorkspace(services, body.sessionId)
+      const workspace = await resolveWorkspace(services, body.sessionId, body.activeSessionId)
       if (workspace === undefined) {
         sendJson(res, 200, { ok: false, error: 'no workspace is open in the left sidebar' })
         return
@@ -322,7 +326,7 @@ async function streamReply(ctx, log, store, running, config, services, thread, b
     return
   }
   const workspace = thread.mode === 'workspace'
-    ? resolveWorkspace(services, body.sessionId)
+    ? await resolveWorkspace(services, body.sessionId, body.activeSessionId)
     : undefined
   const worker = resolveSessionSummary(services, body.sessionId)
   const selection = threadSelection(thread, services)
@@ -477,22 +481,53 @@ function threadSelection(thread, services) {
 
 /**
  * Resolve the workspace the left sidebar is showing from the on-screen Session.
+ *
+ * Resolution runs on every state request, so a cold launch that renders the
+ * panel before the Session is live still lands on the already-open workspace.
  * @param services - lazily read Host services.
  * @param sessionId - the Session id the Client half reports.
+ * @param activeSessionId - optional id from `sidebarRight.mounted`.
  * @returns the workspace identity, or undefined when it cannot be resolved.
  */
-function resolveWorkspace(services, sessionId) {
-  if (typeof sessionId !== 'string' || sessionId === '') return undefined
+async function resolveWorkspace(services, sessionId, activeSessionId) {
+  // The on-screen Session is preferred, then the hint the Client reports from
+  // `sidebarRight.mounted`. A cold launch can render the panel before the Host
+  // has materialized the Session, so the persisted catalog fills the gap.
+  const candidates = [sessionId, activeSessionId].filter(value => typeof value === 'string' && value !== '')
+  for (const candidate of candidates) {
+    const path = await sessionDirectory(services, candidate)
+    if (path === undefined) continue
+    const registered = safeCall(() => services.workspaceRegistry?.list())
+    const known = Array.isArray(registered) ? registered.find(entry => entry?.path === path) : undefined
+    return {
+      key: path,
+      path,
+      name: firstString(known?.title) ?? basename(path) ?? path,
+    }
+  }
+  return undefined
+}
+
+/**
+ * Read one Session's working directory from the live store, falling back to the
+ * persisted catalog while the Session is still opening.
+ * @param services - lazily read Host services.
+ * @param sessionId - Session to inspect.
+ * @returns the absolute directory, or undefined.
+ */
+async function sessionDirectory(services, sessionId) {
   const session = safeCall(() => services.sessions?.get(sessionId))
-  if (session === undefined || session === null) return undefined
-  const path = firstString(session.header?.cwd, session.cwd)
-  if (path === undefined || path === '') return undefined
-  const registered = safeCall(() => services.workspaceRegistry?.list())
-  const known = Array.isArray(registered) ? registered.find(entry => entry?.path === path) : undefined
-  return {
-    key: path,
-    path,
-    name: firstString(known?.title) ?? basename(path) ?? path,
+  const live = firstString(session?.header?.cwd, session?.cwd)
+  if (live !== undefined) return live
+  const query = services.sessionQuery
+  if (query === undefined || typeof query.listSessions !== 'function') return undefined
+  try {
+    const records = await query.listSessions()
+    if (Array.isArray(records) === false) return undefined
+    const record = records.find(entry => String(entry?.header?.id) === sessionId)
+    return firstString(record?.header?.cwd)
+  } catch {
+    return undefined
   }
 }
 
