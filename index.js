@@ -128,6 +128,39 @@ async function respond(ctx, log, store, running, config, req, res) {
         defaults: defaultSelection(services),
         limits: { maxTokens: config.maxTokens, historyLimit: config.historyLimit },
         paths: { projectsRoot: defaultProjectsRoot() },
+        workspaceOpen: workspace === undefined ? false : store.isWorkspaceOpen(workspace.path),
+      })
+      return
+    }
+    case 'workspaceState': {
+      await store.load()
+      const workspace = await resolveWorkspace(services, body.sessionId, body.activeSessionId)
+      if (workspace === undefined) {
+        sendJson(res, 200, { ok: true, workspaceId: null, open: false })
+        return
+      }
+      sendJson(res, 200, {
+        ok: true,
+        workspaceId: workspace.path,
+        workspaceName: workspace.name,
+        open: store.isWorkspaceOpen(workspace.path),
+      })
+      return
+    }
+    case 'workspaceOpen': {
+      await store.load()
+      const workspace = await resolveWorkspace(services, body.sessionId, body.activeSessionId)
+      if (workspace === undefined) {
+        sendJson(res, 200, { ok: false, error: 'no workspace is open for that session' })
+        return
+      }
+      store.setWorkspaceOpen(workspace.path, body.open === true)
+      await store.save()
+      sendJson(res, 200, {
+        ok: true,
+        workspaceId: workspace.path,
+        workspaceName: workspace.name,
+        open: store.isWorkspaceOpen(workspace.path),
       })
       return
     }
@@ -495,10 +528,15 @@ async function resolveWorkspace(services, sessionId, activeSessionId) {
   // has materialized the Session, so the persisted catalog fills the gap.
   const candidates = [sessionId, activeSessionId].filter(value => typeof value === 'string' && value !== '')
   for (const candidate of candidates) {
-    const path = await sessionDirectory(services, candidate)
-    if (path === undefined) continue
+    const found = await sessionDirectory(services, candidate)
+    if (found === undefined) continue
+    // Canonical, so a session cwd reached through a symlink (`/var` on macOS)
+    // and a registry path that is already real produce one stable key.
+    const path = safeRealpath(found)
     const registered = safeCall(() => services.workspaceRegistry?.list())
-    const known = Array.isArray(registered) ? registered.find(entry => entry?.path === path) : undefined
+    const known = Array.isArray(registered)
+      ? registered.find(entry => entry?.path === path || safeRealpath(entry?.path ?? '') === path)
+      : undefined
     return {
       key: path,
       path,
@@ -634,7 +672,9 @@ function workspaceContext(services, workspace, sessionId) {
     ? safeCall(() => services.sessions?.get(sessionId))
     : undefined
   for (const session of safeCall(() => services.sessions?.list()) ?? []) {
-    if (session?.header?.cwd !== workspace.path) continue
+    // Session headers may spell the directory through a symlink; the workspace
+    // key is canonical, so both sides are compared canonically.
+    if (safeRealpath(session?.header?.cwd ?? '') !== workspace.path) continue
     recentSessions.push({
       id: String(session.id),
       title: titleOf(session) ?? 'Untitled session',
@@ -1724,7 +1764,7 @@ function createStore(ctx, log) {
   const home = firstString(process.env.DSH_HOME) ?? join(homedir(), '.dsh')
   const directory = join(home, 'orchestrator')
   const file = join(directory, 'threads.v1.json')
-  const data = { version: STORE_VERSION, threads: {}, settings: {} }
+  const data = { version: STORE_VERSION, threads: {}, settings: {}, workspaceOpenState: {} }
   let opening
   let writing = Promise.resolve()
 
@@ -1740,6 +1780,11 @@ function createStore(ctx, log) {
               if (normalized !== undefined) data.threads[id] = normalized
             }
             if (isRecord(parsed.settings)) Object.assign(data.settings, parsed.settings)
+            if (isRecord(parsed.workspaceOpenState)) {
+              for (const [key, value] of Object.entries(parsed.workspaceOpenState)) {
+                if (typeof value === 'boolean') data.workspaceOpenState[key] = value
+              }
+            }
           }
         } catch (error) {
           if (error?.code !== 'ENOENT') log.warn('store unreadable, starting empty: %s', messageOf(error))
@@ -1766,6 +1811,27 @@ function createStore(ctx, log) {
       if (typeof id !== 'string' || data.threads[id] === undefined) return false
       delete data.threads[id]
       return true
+    },
+    /**
+     * Whether the Orchestrator pane was open in one workspace.
+     * @param key - workspace path.
+     * @returns the recorded value; anything unseen is closed.
+     */
+    isWorkspaceOpen(key) {
+      return typeof key === 'string' && data.workspaceOpenState[key] === true
+    },
+    /**
+     * Record the Orchestrator pane state for one workspace.
+     * @param key - workspace path.
+     * @param open - whether the pane should stay open there.
+     */
+    setWorkspaceOpen(key, open) {
+      if (typeof key !== 'string' || key === '') return
+      data.workspaceOpenState[key] = open === true
+    },
+    /** The raw per-workspace map, for diagnostics and tests. */
+    workspaceOpenState() {
+      return { ...data.workspaceOpenState }
     },
     /** Persist the whole store, serialized against concurrent writers. */
     save() {

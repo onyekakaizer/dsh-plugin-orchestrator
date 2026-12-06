@@ -689,7 +689,7 @@ body[data-ds-dark-theme] .orch-msg[data-role="assistant"] .orch-bubble { border-
      * @param props - framework-injected `sessionId`, copy, and the Host bridge.
      */
     function OrchestratorPanel(props) {
-      const { sessionId, translate, openWorkspace, getActiveSessionId } = props
+      const { sessionId, translate, openWorkspace, getActiveSessionId, markPaneOpen } = props
       const remote = props.remote
       const [ui, setUi] = useState(readUi)
       const [boot, setBoot] = useState(null)
@@ -735,6 +735,17 @@ body[data-ds-dark-theme] .orch-msg[data-role="assistant"] .orch-bubble { border-
       const ideaThreads = boot?.ideaThreads ?? []
       const workspaceThread = boot?.workspaceThread ?? null
       const models = boot?.models ?? []
+
+      /**
+       * Opening the tab in a workspace records it as open there.
+       *
+       * The generation bump happens before the write, so a restore that read the
+       * previous state cannot close the pane the user just opened.
+       */
+      useEffect(() => {
+        if (typeof sessionId !== 'string' || sessionId === '') return
+        markPaneOpen?.(sessionId)
+      }, [markPaneOpen, sessionId])
 
       /** Load the workspace thread and Idea-mode inventory. */
       const bootstrap = useCallback(async () => {
@@ -1753,6 +1764,76 @@ body[data-ds-dark-theme] .orch-msg[data-role="assistant"] .orch-bubble { border-
           return undefined
         }
       }
+      /** Bumped whenever an explicit close wins over an in-flight restore. */
+      let paneGeneration = 0
+
+      /** Read the persisted pane state for one Session's workspace. */
+      const readPaneState = async (sessionId) => {
+        try {
+          const data = await call({ op: 'workspaceState', sessionId })
+          return data?.ok === true ? data : null
+        } catch {
+          return null
+        }
+      }
+
+      /** The Orchestrator tab open in one Session, if any. */
+      const findPaneTab = (service, sessionId) => {
+        try {
+          const tabs = service?.openTabs?.getSnapshot?.() ?? []
+          return Array.isArray(tabs)
+            ? tabs.find(tab => tab.sessionId === sessionId && tab.kind === TAB_KIND)
+            : undefined
+        } catch {
+          return undefined
+        }
+      }
+
+      /**
+       * Align the right pane with the workspace recorded for this Session.
+       *
+       * The persisted map is the authority: a workspace seen for the first time
+       * is closed, one the user opened is restored. An explicit close bumps the
+       * generation, so a restore that was already in flight cannot reopen it.
+       * @param sessionId - the Session now on screen.
+       */
+      const syncPane = async (sessionId) => {
+        const service = ctx.get('sidebarRight')
+        if (service === undefined) return
+        const generation = paneGeneration += 1
+        const state = await readPaneState(sessionId)
+        if (generation !== paneGeneration || state === null) return
+        const before = findPaneTab(service, sessionId)
+        if (state.open === true) {
+          if (before === undefined) {
+            try {
+              service.openTab(TAB_KIND, { revealIfOpened: false })
+            } catch {
+              /* the layout may still be adopting this Session */
+            }
+          }
+          return
+        }
+        const target = findPaneTab(service, sessionId) ?? before
+        if (target !== undefined) {
+          try {
+            service.close(target.tabId)
+          } catch {
+            /* the tab is already gone */
+          }
+        }
+      }
+
+      /**
+       * Record that the pane is open for one Session's workspace.
+       * @param sessionId - the Session whose workspace should stay open.
+       */
+      const markPaneOpen = (sessionId) => {
+        if (typeof sessionId !== 'string' || sessionId === '') return
+        paneGeneration += 1
+        void call({ op: 'workspaceOpen', sessionId, open: true }).catch(() => {})
+      }
+
       const dictionaries = [[ 'en', EN ], [ 'zh', ZH ]]
       for (const [locale, dictionary] of dictionaries) {
         ctx.effect(() => ctx.locale.register(NS, locale, dictionary), `orchestrator: ${locale} dictionary`)
@@ -1771,11 +1852,41 @@ body[data-ds-dark-theme] .orch-msg[data-role="assistant"] .orch-bubble { border-
         }],
       }), 'orchestrator: tab type')
 
+      ctx.effect(() => {
+        const observable = ctx.get('sidebarRight')?.mounted
+        if (observable === undefined || typeof observable.subscribe !== 'function') return () => {}
+        const run = () => {
+          let sessionId
+          try {
+            sessionId = observable.getSnapshot?.()
+          } catch {
+            sessionId = undefined
+          }
+          if (typeof sessionId === 'string' && sessionId !== '') void syncPane(sessionId)
+        }
+        const unsubscribe = observable.subscribe(run)
+        run()
+        return () => {
+          if (typeof unsubscribe === 'function') unsubscribe()
+        }
+      }, 'orchestrator: workspace pane state')
+
+      ctx.effect(() => {
+        const service = ctx.get('sidebarRight')
+        if (service === undefined || typeof service.registerCloseHandler !== 'function') return () => {}
+        // Only an explicit close or replacement runs this; collapsing the
+        // column and switching Sessions deliberately do not.
+        return service.registerCloseHandler(TAB_KIND, (sessionId) => {
+          paneGeneration += 1
+          void call({ op: 'workspaceOpen', sessionId, open: false }).catch(() => {})
+        })
+      }, 'orchestrator: explicit close')
+
       ctx.effect(() => ctx.slots.inject('sidebar.right.pane.tab', () => ctx.slots.register({
         name: 'sidebar.right.pane.tab',
         key: TAB_ID,
         locale: NS,
-        inject: sessionId => ({ sessionId, translate, remote: ctx.remote, openWorkspace, getActiveSessionId }),
+        inject: sessionId => ({ sessionId, translate, remote: ctx.remote, openWorkspace, getActiveSessionId, markPaneOpen }),
       }, OrchestratorPanel)), 'orchestrator: tab body')
 
       ctx.effect(() => ctx.slots.inject('sidebar.right.pane.tab.title', () => ctx.slots.register({

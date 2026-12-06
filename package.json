@@ -33,9 +33,9 @@
     "LICENSE"
   ],
   "scripts": {
-    "check": "node scripts/cli.mjs verify",
+    "check": "node scripts/cli.mjs verify && node scripts/tests.mjs",
     "verify": "node scripts/cli.mjs verify",
-    "test": "node scripts/cli.mjs verify"
+    "test": "node scripts/tests.mjs"
   },
   "engines": {
     "node": ">=20"

@@ -90,6 +90,34 @@ title bar inside the panel. Everything lives in the composer block at the bottom
      The parent must already exist, an existing target must be empty, and the target may not sit
      inside a registered workspace, so no user repository is touched.
 
+### Right-pane state per workspace
+
+DSH stores the right sidebar's tabs per Session, so a workspace the user opened the
+Orchestrator in would otherwise come back closed in every other Session. The plugin keeps
+`workspaceOpenState` in its own store (`{ "<workspace path>": boolean }`) and reconciles the
+pane with it:
+
+- Opening the tab in a workspace records `true`; an explicit close of the tab records `false`.
+  Collapsing the column or switching Sessions records nothing, so it is never mistaken for a
+  close.
+- On a Session switch, the Host resolves the arriving Session's workspace and answers with the
+  recorded state (anything unseen reads as `false`). The Client then opens the Orchestrator in
+  that Session when the workspace is marked open, and closes it when it is not.
+- Switching between Sessions of the same workspace therefore keeps the pane open; a workspace
+  that was never opened stays closed until the user opens it.
+- Workspace keys are canonical paths, so the same folder reached through a symlink resolves to
+  one entry.
+
+**Host API used.** DSH exposes no Host-side API for right-pane tabs — the pane lives entirely in
+the browser. A plugin controls it from its Client half through the shipped services:
+`ctx.sidebarRight.openTab(kind, options)` / `close(tabId)` / `hide(tabId)` / `active()` /
+`isExpanded()` / `toggleExpanded()`, the observables `ctx.sidebarRight.mounted` (on-screen
+Session) and `ctx.sidebarRight.openTabs` (`{ sessionId, tabId, kind, contentId }[]`), and
+`ctx.sidebarRight.registerCloseHandler(kind, handler)` — the only hook that fires on an explicit
+tab close or replacement, and deliberately not on collapse, Session switches, or plugin unload.
+`ctx.layout.openRightbar(track, fullscreen)` / `closeRightbar()` exist too, but they act on the
+whole column rather than one plugin's tab, so they are not used here.
+
 ### Turn controls
 
 - **Retry** on the error banner re-runs the failed prompt in place: the user message is never
