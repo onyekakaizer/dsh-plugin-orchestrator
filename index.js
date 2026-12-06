@@ -34,11 +34,11 @@ const DEFAULT_CONFIG = { maxTokens: 1600, historyLimit: 30, contextThreshold: 70
 /** Read-only subcommands of `git` the native inspection tool accepts. */
 const GIT_COMMANDS = ['status', 'diff', 'log', 'show', 'rev-parse', 'ls-files']
 /** Model rounds per turn, including the final answer round. */
-const MAX_TOOL_ROUNDS = 4
+const MAX_TOOL_ROUNDS = 16
 /** Tool calls allowed across one turn. */
-const MAX_TOOL_CALLS = 10
-/** Automatic continuations of any turn that stalled on a preamble. */
-const MAX_TURN_CONTINUATIONS = 2
+const MAX_TOOL_CALLS = 24
+/** Automatic continuations of any turn that stalled on an unfulfilled intent. */
+const MAX_TURN_CONTINUATIONS = 3
 /** A reply at or under this length is checked structurally for intent framing. */
 const TURN_PREAMBLE_MAX_CHARS = 300
 /** Actions whose future or progressive framing announces inspection work. */
@@ -46,7 +46,8 @@ const INSPECTION_ACTIONS = new Set([
   'check', 'look', 'inspect', 'read', 'search', 'find', 'locate', 'examine', 'review', 'scan',
   'explore', 'investigate', 'list', 'open', 'load', 'browse', 'gather', 'dig', 'analyze',
   'analyse', 'walk', 'verify', 'confirm', 'start', 'begin', 'map', 'trace', 'run', 'survey',
-  'audit', 'enumerate', 'traverse', 'parse',
+  'audit', 'enumerate', 'traverse', 'parse', 'page', 'skim', 'sift', 'scroll', 'navigate', 'go',
+  'continue', 'proceed', 'pull', 'fetch', 'grab',
 ])
 /** The visible user line that opens an onboarding turn. */
 const ONBOARDING_USER_TEXT = 'Onboarding: brief me on this project.'
@@ -1521,6 +1522,9 @@ async function runOrchestratorTurn(input) {
   }
   const maxTokens = Math.max(256, Number(config.maxTokens) || DEFAULT_CONFIG.maxTokens)
   let text = ''
+  // Text from the latest round that produced no tool call. It is the answer the
+  // model actually delivered, without earlier tool-round narration.
+  let finalText = ''
   let failure
   let toolCalls = 0
   let continuations = 0
@@ -1528,8 +1532,8 @@ async function runOrchestratorTurn(input) {
   // A stalled continuation spends one extra model round, so the budget grows in
   // step instead of being consumed by the preamble.
   let roundsBudget = MAX_TOOL_ROUNDS
-  // Text emitted before automatic continuations; dropped from the final answer
-  // once a continuation actually produces the response.
+  // Text emitted before automatic continuations, used only when a continuation
+  // never produced a final round.
   let stripPrefixLength = 0
 
   while (round < roundsBudget) {
@@ -1553,6 +1557,13 @@ async function runOrchestratorTurn(input) {
     }
     for await (const chunk of llm.stream(request)) {
       if (chunk.type === 'text-delta' && typeof chunk.text === 'string' && chunk.text !== '') {
+        // A new round starts a new paragraph. Without this separator, a round
+        // that ends on '.' and a next round that starts on a path glue together
+        // as "instructions).PROJECT_STATE.md".
+        if (roundText === '' && text !== '' && /\s$/.test(text) === false && /^\s/.test(chunk.text) === false) {
+          text += '\n\n'
+          emit({ type: 'delta', text: '\n\n' })
+        }
         roundText += chunk.text
         text += chunk.text
         emit({ type: 'delta', text: chunk.text })
@@ -1568,6 +1579,12 @@ async function runOrchestratorTurn(input) {
     if (roundFailure !== undefined) {
       failure = roundFailure
       break
+    }
+    if (calls.length === 0) {
+      // Remember the latest no-tool delivery; a continuation overwrites it when
+      // the next round finishes, and the final answer never includes narration
+      // emitted alongside tool calls.
+      finalText = roundText
     }
     if (calls.length === 0 || toolsEnabled === false) {
       // Every tool-capable turn, typed or button-initiated, gets the same guard:
@@ -1635,11 +1652,14 @@ async function runOrchestratorTurn(input) {
     }
   }
 
-  let answer = text
-  if (stripPrefixLength > 0) {
+  // Prefer the last no-tool round: it is the delivered answer, and it naturally
+  // drops tool-round narration. Fall back to the accumulated stream when the
+  // model never delivered an answer (round cap or retries exhausted).
+  let answer = finalText.trim() !== '' && looksLikePreamble(finalText) === false
+    ? finalText.trim()
+    : text
+  if (answer === text && stripPrefixLength > 0) {
     const candidate = text.slice(stripPrefixLength).trimStart()
-    // Keep the earlier text only when the continuation also produced nothing
-    // but an announcement; any real continuation answer replaces it.
     if (candidate.trim() !== '' && looksLikePreamble(candidate) === false) answer = candidate
   }
   return { text: answer, failure, toolCalls, continuations }
@@ -1683,7 +1703,7 @@ function onboardingInstruction(workspace, tools) {
  */
 function continuationNudge(tools, onboarding) {
   return [
-    'Proceed immediately—invoke the read/search tools now and complete the full response.',
+    'Proceed immediately—call the read/search tools now to inspect those sections and complete the full response.',
     'Do not announce, restate, or describe what you are about to do; make the tool calls in this turn.',
     tools.length > 0
       ? `Available tools: ${tools.join(', ')} — start with glob or git status, then read the files you found.`
@@ -1700,8 +1720,10 @@ function continuationNudge(tools, onboarding) {
  * The decision is structural, not phrase-based. A round that produced no tool
  * call is continued when its latest reply is an announcement: no substantive
  * markdown/code/list output, and future or progressive framing around an
- * inspection action. A one-sentence reply is checked at either end; a
- * multi-sentence reply only when it still ends on the announcement.
+ * inspection action. This applies after any prior tool rounds, not only the
+ * first round, so a mid-turn "Let me page through..." is continued. A
+ * one-sentence reply is checked at either end; a multi-sentence reply only when
+ * it still ends on the announcement.
  * Onboarding additionally requires its five briefing sections. A real short
  * answer such as "Yes, that looks right." has no intent framing and passes.
  * @param input - accumulated text, latest round text and turn mode.

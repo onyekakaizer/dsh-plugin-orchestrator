@@ -8,9 +8,11 @@
  *    whose services are stubs, and driven through its HTTP handler. This covers
  *    workspace resolution (live Session, session catalog, mounted hint), the
  *    per-workspace right-pane state including persistence across a restart, and
- *    the shared tool/turn loop: onboarding's tool-first prompt, the automatic
- *    continuation of a preamble-only stop on both an onboarding turn and a typed
- *    `send`, the tool result round-trip, and the cases that must not continue.
+ *    the shared tool/turn loop: onboarding's tool-first prompt, automatic
+ *    continuation of preamble-only stops on onboarding and typed turns (including
+ *    mid-turn narration after a tool round), the raised round budget, clean
+ *    cross-round text joining, the tool result round-trip, and the cases that must
+ *    not continue.
  * 2. **Client controller** — the real `client.js` is loaded through a
  *    `window.__ModuleLoader__` stub and `apply()` is run against a fake sidebar
  *    controller. No React render happens; this tests the watcher that restores
@@ -545,6 +547,8 @@ function preambleLlm(requests) {
 }
 
 await writeFile(join(projectA, 'README.md'), '# alpha\n\nThe test workspace.\n')
+await writeFile(join(projectA, 'AGENTS.md'), '# Agent rules\n\nFollow the workspace rules.\n')
+await writeFile(join(projectA, 'PROJECT_STATE.md'), `# Project state\n\n${'Section line.\n'.repeat(120)}`)
 const onboardHome = join(home, 'onboard-store')
 await mkdir(onboardHome, { recursive: true })
 const previousOnboardHome = process.env.DSH_HOME
@@ -712,7 +716,7 @@ try {
     assert(typedRequests[0].system.includes('ONBOARDING TURN') === false, 'a typed turn was prompted as onboarding')
     assert(typedRequests[2].hasToolResult === true, 'tool results were not fed back to the model')
     assert(
-      typedRequests[1].lastUser.includes('Proceed immediately—invoke the read/search tools now and complete the full response.'),
+      typedRequests[1].lastUser.includes('Proceed immediately—call the read/search tools now to inspect those sections and complete the full response.'),
       `the silent nudge was not injected: ${typedRequests[1].lastUser.slice(0, 120)}`,
     )
 
@@ -825,6 +829,118 @@ try {
     const assistant = done.thread.messages.at(-1)
     assert(assistant.text === gerundAnswer, `the answer was not completed: ${assistant.text}`)
     assert(assistant.text.includes(gerundPreamble) === false, 'the stalled gerund preamble survived into the final answer')
+    process.env.DSH_HOME = onboardHome
+  })
+
+  await test('a mid-turn intent after a glob is continued into a read and a complete answer', async () => {
+    const midRequests = []
+    const midHome = join(home, 'mid-turn-store')
+    await mkdir(midHome, { recursive: true })
+    process.env.DSH_HOME = midHome
+    const firstNarration = 'AGENTS.md and PROJECT_STATE.md are the key documents.'
+    const midNarration = 'PROJECT_STATE.md is very large (~140k characters). Let me page through its key sections.'
+    const midAnswer = 'The project is a demo workspace. AGENTS.md defines the rules; PROJECT_STATE.md records its state.'
+    const midLlm = {
+      listProviders: () => [{ id: 'demo', name: 'Demo' }],
+      listModels: async () => [{ id: 'demo-1', name: 'Demo One' }],
+      stream: async function* (options) {
+        midRequests.push({
+          lastUser: [...(options.messages ?? [])]
+            .reverse()
+            .find(message => message.role === 'user')
+            ?.content?.find(block => block.type === 'text')?.text ?? '',
+        })
+        if (midRequests.length === 1) {
+          yield { type: 'text-delta', index: 0, text: firstNarration }
+          yield {
+            type: 'block-end',
+            block: { type: 'tool-call', id: 'call-glob', name: 'glob', arguments: '{"pattern":"*.md"}' },
+          }
+          yield { type: 'finish', reason: { kind: 'stop' } }
+          return
+        }
+        if (midRequests.length === 2) {
+          yield { type: 'text-delta', index: 0, text: midNarration }
+          yield { type: 'finish', reason: { kind: 'stop' } }
+          return
+        }
+        if (midRequests.length === 3) {
+          yield {
+            type: 'block-end',
+            block: { type: 'tool-call', id: 'call-read', name: 'read', arguments: '{"file_path":"PROJECT_STATE.md"}' },
+          }
+          yield { type: 'finish', reason: { kind: 'stop' } }
+          return
+        }
+        yield { type: 'text-delta', index: 0, text: midAnswer }
+        yield { type: 'finish', reason: { kind: 'stop' } }
+      },
+    }
+    const midHost = await mountHost(services, { cacheBust: '?midturn=1', llm: midLlm })
+    const booted = await midHost.post({ op: 'bootstrap', sessionId: 'session-a1' })
+    const midThread = booted.json.workspaceThread.id
+    const { frames } = await midHost.post({
+      op: 'send',
+      threadId: midThread,
+      text: 'Give me the full onboarding report for this workspace.',
+      sessionId: 'session-a1',
+    })
+
+    const retry = frames.find(frame => frame.type === 'retry')
+    assert(retry !== undefined, 'the mid-turn intent after the glob was not continued')
+    assert(retry.reason === 'preamble', `unexpected retry reason: ${retry.reason}`)
+    assert(midRequests.length === 4, `expected glob, narration, read and answer, saw ${midRequests.length} requests`)
+    assert(midRequests[2].lastUser.includes('inspect those sections'), 'the read round did not receive the continuation nudge')
+    const toolFrames = frames.filter(frame => frame.type === 'tool')
+    assert(toolFrames.some(frame => frame.name === 'glob'), 'the glob round never executed')
+    assert(toolFrames.some(frame => frame.name === 'read'), 'the continuation never read PROJECT_STATE.md')
+
+    const streamed = frames.filter(frame => frame.type === 'delta').map(frame => frame.text ?? '').join('')
+    assert(streamed.includes('key documents.\n\nPROJECT_STATE.md is very large'), 'cross-round text was glued after the glob')
+    assert(streamed.includes('key sections.\n\nThe project is a demo workspace'), 'cross-round text was glued after the narration')
+    assert(streamed.includes('key sections.The project') === false, 'the stalled narration glued onto the final answer')
+
+    const done = frames.find(frame => frame.type === 'done')
+    assert(done !== undefined, `the mid-turn report failed: ${JSON.stringify(frames.at(-1))}`)
+    const assistant = done.thread.messages.at(-1)
+    assert(assistant.text === midAnswer, `the final answer was not completed: ${assistant.text}`)
+    assert(assistant.text.includes(midNarration) === false, 'the stalled narration survived into the final answer')
+    assert(assistant.text.includes(firstNarration) === false, 'the glob-round narration survived into the final answer')
+    process.env.DSH_HOME = onboardHome
+  })
+
+  await test('a turn can use more than four tool rounds before answering', async () => {
+    const longRequests = []
+    const longHome = join(home, 'long-loop-store')
+    await mkdir(longHome, { recursive: true })
+    process.env.DSH_HOME = longHome
+    const longAnswer = 'The multi-round report is complete.'
+    const longLlm = {
+      listProviders: () => [{ id: 'demo', name: 'Demo' }],
+      listModels: async () => [{ id: 'demo-1', name: 'Demo One' }],
+      stream: async function* (options) {
+        longRequests.push(options)
+        if (longRequests.length <= 6) {
+          yield {
+            type: 'block-end',
+            block: { type: 'tool-call', id: `call-${longRequests.length}`, name: 'glob', arguments: '{"pattern":"README.md"}' },
+          }
+          yield { type: 'finish', reason: { kind: 'stop' } }
+          return
+        }
+        yield { type: 'text-delta', index: 0, text: longAnswer }
+        yield { type: 'finish', reason: { kind: 'stop' } }
+      },
+    }
+    const longHost = await mountHost(services, { cacheBust: '?longloop=1', llm: longLlm })
+    const booted = await longHost.post({ op: 'bootstrap', sessionId: 'session-a1' })
+    const longThread = booted.json.workspaceThread.id
+    const { frames } = await longHost.post({ op: 'send', threadId: longThread, text: 'Read every document.', sessionId: 'session-a1' })
+    assert(longRequests.length === 7, `expected six tool rounds and one answer, saw ${longRequests.length} requests`)
+    assert(frames.filter(frame => frame.type === 'tool').length === 6, 'not every tool round executed')
+    const done = frames.find(frame => frame.type === 'done')
+    assert(done !== undefined, `the long tool loop failed: ${JSON.stringify(frames.at(-1))}`)
+    assert(done.thread.messages.at(-1).text === longAnswer, 'the long tool loop did not finish with its answer')
     process.env.DSH_HOME = onboardHome
   })
 } finally {

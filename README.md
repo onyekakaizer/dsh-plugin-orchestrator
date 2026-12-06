@@ -68,8 +68,8 @@ title bar inside the panel. Everything lives in the composer block at the bottom
   model answers. Preamble detection is structural rather than a phrase list: a reply under
   300 characters, or one that ends on future/progressive inspection framing, with no headings,
   code, list, table or quote and with no tool call in that round is treated as a stalled
-  announcement. The Host silently continues it up to twice, keeps the running spinner active,
-  and strips the stalled preamble from the final answer. Short real answers such as
+  announcement. The Host silently continues it up to three times, keeps the running spinner
+  active, and strips the stalled preamble from the final answer. Short real answers such as
   "Yes, that looks right." or "I can see the files." pass through untouched.
 - The selected model also sees lightweight project context each turn: the workspace name and
   root, the recent sessions in that workspace with their state, and the tail of the active
@@ -226,10 +226,11 @@ any right-Sidebar pane.
 
 ## Inspection limits
 
-A turn runs at most four model rounds (plus up to two automatic preamble continuations) and
-ten tool calls, and each tool result reaches the model truncated to 9,000 characters. `read`
-opens files up to 2 MB and returns 2,000 lines by default (5,000 at most); `glob` returns
-400 paths; `grep` returns 200 matches, scans files up to 512 KB, and skips binary files.
+A turn runs at most sixteen model rounds (plus up to three automatic preamble continuations)
+and twenty-four tool calls, and each tool result reaches the model truncated to 9,000
+characters. `read` opens files up to 2 MB and returns 2,000 lines by default (5,000 at
+most); `glob` returns 400 paths; `grep` returns 200 matches, scans files up to 512 KB, and
+skips binary files.
 A directory walk visits at most 40,000 entries and 14 levels. The Orchestrator can read the
 workspace but cannot read outside it, and it never runs a shell.
 
