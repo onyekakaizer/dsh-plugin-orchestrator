@@ -665,6 +665,12 @@ try {
       listProviders: () => [{ id: 'demo', name: 'Demo' }],
       listModels: async () => [{ id: 'demo-1', name: 'Demo One' }],
       stream: async function* (options) {
+        for (const message of options.messages ?? []) {
+          if (message.role !== 'assistant') continue
+          // In-turn assistant messages reach the same adapters as history.
+          assert(message.source !== undefined, 'a tool-round assistant message lost its source')
+          void message.source.replayState
+        }
         typedRequests.push({
           system: options.system,
           tools: (options.tools ?? []).map(spec => spec.name),
@@ -719,6 +725,106 @@ try {
     assert(assistant.text === typedAnswer, `the typed answer was not completed: ${assistant.text}`)
     assert(assistant.text.includes(typedPreamble) === false, 'the stalled preamble survived into the final answer')
     assert(done.thread.messages.some(message => message.role === 'user' && message.text === prompt), 'the typed prompt was not stored')
+    process.env.DSH_HOME = onboardHome
+  })
+
+  await test('assistant history carries the source that replay adapters dereference', async () => {
+    const replayRequests = []
+    const replayHome = join(home, 'replay-store')
+    await mkdir(replayHome, { recursive: true })
+    process.env.DSH_HOME = replayHome
+    const replayLlm = {
+      listProviders: () => [{ id: 'demo', name: 'Demo' }],
+      listModels: async () => [{ id: 'demo-1', name: 'Demo One' }],
+      stream: async function* (options) {
+        replayRequests.push(options)
+        for (const message of options.messages ?? []) {
+          if (message.role !== 'assistant') continue
+          // Mirror dsh-llm and dsh-llm-pi-ai, which read this property
+          // unconditionally. Before the source fix this threw the live TypeError.
+          if (message.source === undefined) {
+            throw new TypeError("Cannot read properties of undefined (reading 'replayState')")
+          }
+          void message.source.replayState
+          assert(message.source.kind === 'model', 'an assistant history source lost its model kind')
+          assert(typeof message.source.provider === 'string', 'an assistant history source lost its provider')
+          assert(typeof message.source.model === 'string', 'an assistant history source lost its model')
+        }
+        yield { type: 'text-delta', index: 0, text: 'Yes, that looks right.' }
+        yield { type: 'finish', reason: { kind: 'stop' } }
+      },
+    }
+    const replayHost = await mountHost(services, { cacheBust: '?replay=1', llm: replayLlm })
+    const booted = await replayHost.post({ op: 'bootstrap', sessionId: 'session-a1' })
+    const replayThread = booted.json.workspaceThread.id
+
+    const first = await replayHost.post({ op: 'send', threadId: replayThread, text: 'Is the workspace readable?', sessionId: 'session-a1' })
+    assert(first.frames.some(frame => frame.type === 'done'), `the first turn failed: ${JSON.stringify(first.frames.at(-1))}`)
+    assert(first.frames.every(frame => frame.type !== 'retry'), 'the short real answer was retried')
+
+    // Simulate a refresh/thread reload before the next turn.
+    await replayHost.post({ op: 'bootstrap', sessionId: 'session-a1' })
+    await replayHost.post({ op: 'getThread', threadId: replayThread })
+
+    const second = await replayHost.post({ op: 'send', threadId: replayThread, text: 'Does that still hold?', sessionId: 'session-a1' })
+    assert(second.frames.some(frame => frame.type === 'done'), `the history turn failed: ${JSON.stringify(second.frames.at(-1))}`)
+    assert(second.frames.every(frame => frame.type !== 'retry'), 'the short real answer was retried after reload')
+
+    const retried = await replayHost.post({ op: 'regenerate', threadId: replayThread, sessionId: 'session-a1' })
+    assert(retried.frames.some(frame => frame.type === 'done'), `regenerate failed: ${JSON.stringify(retried.frames.at(-1))}`)
+    assert(replayRequests.length === 3, `expected three model calls, saw ${replayRequests.length}`)
+    const historyRequest = replayRequests[1]
+    const assisted = historyRequest.messages.filter(message => message.role === 'assistant')
+    assert(assisted.length === 1, `expected one assistant history message, saw ${assisted.length}`)
+    assert(assisted[0].source.provider === 'demo' && assisted[0].source.model === 'demo-1',
+      `the assistant source lost its attribution: ${JSON.stringify(assisted[0].source)}`)
+    process.env.DSH_HOME = onboardHome
+  })
+
+  await test('a gerund announcement such as Starting onboarding now is continued', async () => {
+    const gerundRequests = []
+    const gerundHome = join(home, 'gerund-store')
+    await mkdir(gerundHome, { recursive: true })
+    process.env.DSH_HOME = gerundHome
+    const gerundPreamble = 'Starting onboarding now — locating the required and optional documents.'
+    const gerundAnswer = 'The workspace contains one README.md describing the demo project.'
+    const gerundLlm = {
+      listProviders: () => [{ id: 'demo', name: 'Demo' }],
+      listModels: async () => [{ id: 'demo-1', name: 'Demo One' }],
+      stream: async function* (options) {
+        gerundRequests.push(options)
+        if (gerundRequests.length === 1) {
+          yield { type: 'text-delta', index: 0, text: gerundPreamble }
+          yield { type: 'finish', reason: { kind: 'stop' } }
+          return
+        }
+        if (gerundRequests.length === 2) {
+          yield {
+            type: 'block-end',
+            block: { type: 'tool-call', id: 'call-gerund', name: 'glob', arguments: '{"pattern":"README.md"}' },
+          }
+          yield { type: 'finish', reason: { kind: 'stop' } }
+          return
+        }
+        yield { type: 'text-delta', index: 0, text: gerundAnswer }
+        yield { type: 'finish', reason: { kind: 'stop' } }
+      },
+    }
+    const gerundHost = await mountHost(services, { cacheBust: '?gerund=1', llm: gerundLlm })
+    const booted = await gerundHost.post({ op: 'bootstrap', sessionId: 'session-a1' })
+    const gerundThread = booted.json.workspaceThread.id
+    const { frames } = await gerundHost.post({ op: 'send', threadId: gerundThread, text: 'Brief me on this project.', sessionId: 'session-a1' })
+
+    const retry = frames.find(frame => frame.type === 'retry')
+    assert(retry !== undefined, 'the gerund announcement was not continued')
+    assert(retry.reason === 'preamble', `unexpected retry reason: ${retry.reason}`)
+    assert(gerundRequests.length === 3, `expected preamble, tool round and answer, saw ${gerundRequests.length} requests`)
+    assert(frames.some(frame => frame.type === 'tool'), 'the continuation never invoked a tool')
+    const done = frames.find(frame => frame.type === 'done')
+    assert(done !== undefined, `the gerund turn failed: ${JSON.stringify(frames.at(-1))}`)
+    const assistant = done.thread.messages.at(-1)
+    assert(assistant.text === gerundAnswer, `the answer was not completed: ${assistant.text}`)
+    assert(assistant.text.includes(gerundPreamble) === false, 'the stalled gerund preamble survived into the final answer')
     process.env.DSH_HOME = onboardHome
   })
 } finally {

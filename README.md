@@ -65,10 +65,12 @@ title bar inside the panel. Everything lives in the composer block at the bottom
 - **No preamble-only stalls.** Every tool-capable workspace turn uses the same multi-step loop,
   whether it is the automatic onboarding, a prompt typed into the composer, or a quick action.
   The inspection tools are bound on each model request and their results are fed back until the
-  model answers. When a turn ends with zero tool calls and only a short announcement
-  ("Starting onboarding…", "I'll locate…", "Let me check…", "First, I'll…"), the Host silently
-  continues it up to twice, keeps the running spinner active, and strips the stalled preamble
-  from the final answer.
+  model answers. Preamble detection is structural rather than a phrase list: a reply under
+  300 characters, or one that ends on future/progressive inspection framing, with no headings,
+  code, list, table or quote and with no tool call in that round is treated as a stalled
+  announcement. The Host silently continues it up to twice, keeps the running spinner active,
+  and strips the stalled preamble from the final answer. Short real answers such as
+  "Yes, that looks right." or "I can see the files." pass through untouched.
 - The selected model also sees lightweight project context each turn: the workspace name and
   root, the recent sessions in that workspace with their state, and the tail of the active
   session (secondary to the directory itself).

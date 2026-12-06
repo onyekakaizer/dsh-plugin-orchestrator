@@ -39,14 +39,15 @@ const MAX_TOOL_ROUNDS = 4
 const MAX_TOOL_CALLS = 10
 /** Automatic continuations of any turn that stalled on a preamble. */
 const MAX_TURN_CONTINUATIONS = 2
-/** A reply at or under this length may still be an announcement, not an answer. */
-const TURN_PREAMBLE_MAX_CHARS = 480
-/** Announcement phrases that promise work instead of doing it. */
-const PREAMBLE_PATTERNS = [
-  /^(?:sure|certainly|okay|ok|alright|got it|understood|sounds good)\b[^.!?\n]{0,80}\b(?:let me|i(?:'ll| will)|starting|first|check|look|inspect|read|search|locate)\b/i,
-  /\b(?:let me|let's|i(?:'ll| will| am going to|'m going to)|first(?:ly)?,?\s*i(?:'ll| will| am going to|'m going to))\b[^.!?\n]{0,100}\b(?:check|look|inspect|read|search|find|locate|examine|review|scan|explore|investigate|start|begin|open|dig)\b/i,
-  /\b(?:starting|beginning|i(?:'ll| will)? ?start)\b[^.!?\n]{0,80}\b(?:onboarding|inspection|review|analysis|by)\b/i,
-]
+/** A reply at or under this length is checked structurally for intent framing. */
+const TURN_PREAMBLE_MAX_CHARS = 300
+/** Actions whose future or progressive framing announces inspection work. */
+const INSPECTION_ACTIONS = new Set([
+  'check', 'look', 'inspect', 'read', 'search', 'find', 'locate', 'examine', 'review', 'scan',
+  'explore', 'investigate', 'list', 'open', 'load', 'browse', 'gather', 'dig', 'analyze',
+  'analyse', 'walk', 'verify', 'confirm', 'start', 'begin', 'map', 'trace', 'run', 'survey',
+  'audit', 'enumerate', 'traverse', 'parse',
+])
 /** The visible user line that opens an onboarding turn. */
 const ONBOARDING_USER_TEXT = 'Onboarding: brief me on this project.'
 /** Headings an onboarding briefing must answer. */
@@ -1133,18 +1134,49 @@ function sessionTail(session) {
 }
 
 /**
+ * The provider attribution every assistant request message must carry.
+ *
+ * DSH's output adapters read `message.source.replayState` without first
+ * checking that `source` exists, so an assistant message reconstructed from
+ * our transcript without this object throws
+ * `Cannot read properties of undefined (reading 'replayState')`. Initializing
+ * the full source here (with empty-string defaults when a stored message
+ * predates attribution) keeps every adapter on its safe foreign-message path.
+ * @param message - the stored message, when it has its own attribution.
+ * @param thread - the thread's current provider/model.
+ * @param selection - the effective provider/model for this turn.
+ * @returns a complete `{ kind: 'model', provider, model }` source.
+ */
+function assistantSource(message, thread, selection) {
+  return {
+    kind: 'model',
+    provider: firstString(message?.provider, thread?.provider, selection?.provider) ?? '',
+    model: firstString(message?.model, thread?.model, selection?.model) ?? '',
+  }
+}
+
+/**
  * Turn the stored transcript into provider messages.
  * @param thread - thread record.
  * @param limit - how many trailing turns to send.
+ * @param selection - the effective provider/model for this turn.
  * @returns request messages, oldest first.
  */
-function requestMessages(thread, limit) {
+function requestMessages(thread, limit, selection) {
   const turns = thread.messages.filter(message => message.role === 'user' || message.role === 'assistant')
   const window = turns.slice(Math.max(0, turns.length - Math.max(2, limit)))
   const messages = []
   for (const message of window) {
     if (typeof message.text !== 'string' || message.text.trim() === '') continue
-    messages.push({ role: message.role, content: [{ type: 'text', text: message.text }] })
+    if (message.role === 'assistant') {
+      messages.push({
+        role: 'assistant',
+        source: assistantSource(message, thread, selection),
+        content: [{ type: 'text', text: message.text }],
+      })
+      continue
+    }
+    messages.push({ role: 'user', content: [{ type: 'text', text: message.text }] })
   }
   return messages
 }
@@ -1470,7 +1502,7 @@ async function runOrchestratorTurn(input) {
     tools: toolNames,
     onboarding,
   })
-  const working = requestMessages(thread, config.historyLimit)
+  const working = requestMessages(thread, config.historyLimit, selection)
   if (onboarding) {
     // The stored user line stays short so the transcript reads cleanly; the
     // procedure itself is injected for this turn only.
@@ -1543,13 +1575,17 @@ async function runOrchestratorTurn(input) {
       // being shown as the final answer.
       if (toolsEnabled
         && continuations < MAX_TURN_CONTINUATIONS
-        && needsTurnContinuation({ text, roundText, toolCalls, onboarding })) {
+        && needsTurnContinuation({ text, roundText, onboarding })) {
         continuations += 1
         roundsBudget += 1
         // Drop every preamble produced so far once a continuation lands.
         stripPrefixLength = text.length
         if (roundText.trim() !== '') {
-          working.push({ role: 'assistant', content: [{ type: 'text', text: roundText }] })
+          working.push({
+            role: 'assistant',
+            source: assistantSource(undefined, thread, selection),
+            content: [{ type: 'text', text: roundText }],
+          })
         }
         working.push({ role: 'user', content: [{ type: 'text', text: continuationNudge(toolNames, onboarding) }] })
         // The Client keeps its spinner running on this frame; the user sees the
@@ -1566,6 +1602,7 @@ async function runOrchestratorTurn(input) {
 
     working.push({
       role: 'assistant',
+      source: assistantSource(undefined, thread, selection),
       content: [
         ...(roundText.trim() === '' ? [] : [{ type: 'text', text: roundText }]),
         ...calls,
@@ -1660,17 +1697,18 @@ function continuationNudge(tools, onboarding) {
 /**
  * Whether a turn stopped before doing the work.
  *
- * A turn is continued only when no tool ran and the latest round is a short
- * announcement such as "Starting onboarding…", "I will locate…" or "Let me
- * check…". Onboarding turns additionally require the briefing sections: a
- * short answer without them, or one missing most of them, also counts as a
- * stall. A tool-grounded turn and a substantive answer are always accepted.
- * @param input - accumulated text, latest round text, tool count and mode.
+ * The decision is structural, not phrase-based. A round that produced no tool
+ * call is continued when its latest reply is an announcement: no substantive
+ * markdown/code/list output, and future or progressive framing around an
+ * inspection action. A one-sentence reply is checked at either end; a
+ * multi-sentence reply only when it still ends on the announcement.
+ * Onboarding additionally requires its five briefing sections. A real short
+ * answer such as "Yes, that looks right." has no intent framing and passes.
+ * @param input - accumulated text, latest round text and turn mode.
  * @returns whether to continue the turn automatically.
  */
 function needsTurnContinuation(input) {
-  const { text, roundText, toolCalls, onboarding } = input
-  if (toolCalls > 0) return false
+  const { text, roundText, onboarding } = input
   const latest = String(roundText ?? '').trim()
   const all = String(text ?? '').trim()
   if (all === '') return true
@@ -1681,21 +1719,131 @@ function needsTurnContinuation(input) {
       || all.length <= TURN_PREAMBLE_MAX_CHARS
       || answered < Math.ceil(ONBOARDING_SECTIONS.length / 2)
   }
-  // A typed/button turn is only retried when the reply it just finished is an
-  // announcement, never when it is a real (even short) answer.
   return looksLikePreamble(latest)
 }
 
 /**
  * Whether a reply reads as an announcement of future work.
+ *
+ * Substantive output (headings, fenced code, lists, tables, blockquotes) is
+ * always treated as an answer. Otherwise the reply is a preamble when its first
+ * or last sentence uses future/progressive framing around an inspection action.
  * @param text - one round's reply.
- * @returns whether it is a short preamble.
+ * @returns whether it is a stalled preamble.
  */
 function looksLikePreamble(text) {
   const trimmed = String(text ?? '').trim()
   if (trimmed === '') return true
-  if (trimmed.length > TURN_PREAMBLE_MAX_CHARS) return false
-  return PREAMBLE_PATTERNS.some(pattern => pattern.test(trimmed))
+  if (hasSubstantiveOutput(trimmed)) return false
+  const sentences = splitSentences(trimmed)
+  const starts = sentenceAnnouncesWork(sentences[0] ?? '')
+  const ends = sentenceAnnouncesWork(sentences[sentences.length - 1] ?? '')
+  // A one-sentence reply may announce work at either end. A multi-sentence reply
+  // is only stalled when it still ends on the announcement; a substantive
+  // second sentence means the model did answer.
+  if (sentences.length === 1) return starts || ends
+  return ends
+}
+
+/**
+ * Split a reply into sentences and non-empty lines.
+ * @param text - candidate reply.
+ * @returns trimmed sentences, oldest first.
+ */
+function splitSentences(text) {
+  return String(text ?? '')
+    .split(/(?<=[.!?])\s+|\n+/)
+    .map(part => part.trim())
+    .filter(part => part !== '')
+}
+
+/**
+ * Whether a reply already contains answer-shaped output.
+ * @param text - candidate reply.
+ * @returns whether it carries a heading, fenced code, list, table or quote.
+ */
+function hasSubstantiveOutput(text) {
+  return /(^|\n)\s{0,3}#{1,6}\s+\S/.test(text)
+    || /```/.test(text)
+    || /(^|\n)\s*(?:[-*+]|\d+[.)])\s+\S/.test(text)
+    || /(^|\n)\s*\|.+\|\s*(?:\n|$)/.test(text)
+    || /(^|\n)\s*>\s+\S/.test(text)
+}
+
+/**
+ * Whether one sentence announces future inspection work.
+ * @param sentence - one sentence or line.
+ * @returns whether it frames an inspection action as pending.
+ */
+function sentenceAnnouncesWork(sentence) {
+  const tokens = tokenizeSentence(sentence)
+  if (tokens.length === 0) return false
+  // "Starting onboarding…", "Locating the documents…", "Checking the tree…"
+  if (isGerundAction(tokens[0])) return true
+  for (let index = 0; index < tokens.length; index += 1) {
+    // "I'll locate…", "First, I'll inspect…", "Let me check…", "I will take a look…"
+    if (hasIntentMarker(tokens, index) && hasActionWithin(tokens, index + 1, 6)) return true
+    // "I'm locating…", "I am checking…", "We are reading…"
+    const progressiveI = tokens[index] === 'i' && tokens[index + 1] === 'am'
+    const progressiveWe = tokens[index] === 'we' && tokens[index + 1] === 'are'
+    const contracted = tokens[index] === "i'm" || tokens[index] === "we're"
+    const actionIndex = progressiveI || progressiveWe ? index + 2 : index + 1
+    if ((progressiveI || progressiveWe || contracted) && isGerundAction(tokens[actionIndex] ?? '')) return true
+  }
+  return false
+}
+
+/**
+ * Lower-case a sentence into word tokens, normalizing curly apostrophes.
+ * @param sentence - one sentence or line.
+ * @returns word tokens.
+ */
+function tokenizeSentence(sentence) {
+  return String(sentence ?? '').toLowerCase().replace(/[’]/g, "'").match(/[a-z']+/g) ?? []
+}
+
+/**
+ * Whether a token starts an explicit future or permission marker.
+ * @param tokens - sentence tokens.
+ * @param index - token position.
+ * @returns whether the token announces future work.
+ */
+function hasIntentMarker(tokens, index) {
+  const token = tokens[index]
+  if (token === "i'll" || token === "i'm" || token === "we'll" || token === "we're" || token === "let's") return true
+  if (token === 'let' && (tokens[index + 1] === 'me' || tokens[index + 1] === 'us')) return true
+  if (token === 'will' || token === 'shall') {
+    return index === 0 || tokens[index - 1] === 'i' || tokens[index - 1] === 'we'
+  }
+  if ((token === 'going' || token === 'about') && tokens[index + 1] === 'to') return true
+  return false
+}
+
+/**
+ * Whether an inspection action appears within a short token window.
+ * @param tokens - sentence tokens.
+ * @param start - first token to inspect.
+ * @param span - how many tokens to scan.
+ * @returns whether a base or gerund action is present.
+ */
+function hasActionWithin(tokens, start, span) {
+  for (let index = start; index < Math.min(tokens.length, start + span); index += 1) {
+    if (INSPECTION_ACTIONS.has(tokens[index]) || isGerundAction(tokens[index])) return true
+  }
+  return false
+}
+
+/**
+ * Whether a word is the progressive form of an inspection action.
+ * @param word - candidate token.
+ * @returns whether it is an action gerund.
+ */
+function isGerundAction(word) {
+  if (typeof word !== 'string' || word.endsWith('ing') === false) return false
+  const stem = word.slice(0, -3)
+  return INSPECTION_ACTIONS.has(stem)
+    || INSPECTION_ACTIONS.has(`${stem}e`)
+    || INSPECTION_ACTIONS.has(stem.slice(0, -1))
 }
 
 /**
