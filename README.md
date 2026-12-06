@@ -142,6 +142,26 @@ previousSessionId, contextPercent, threshold, reason }`. New sessions are create
 `ctx.sessionController.create({ workspaceId })` in the same workspace and prompted through
 `ctx.sessionController.prompt`, so they appear in the left sidebar like any other session.
 
+### Attachments
+
+The composer accepts any file, not only images:
+
+- The `+` button at the left of the composer footer opens a multi-select picker; the same
+  composer accepts **pasted** screenshots and files and **drag-and-drop**. Drop targets outline
+  while a drag is over them.
+- Queued files appear as a horizontal strip above the textarea: a 48 px thumbnail for images, an
+  extension badge (`TXT`, `PDF`, `JSON`, …) with name and size for everything else, each with a
+  `×` remove control. The strip clears when the message is accepted. Up to six files, four
+  megabytes each.
+- Uploads are stored under `<DSH_HOME>/orchestrator/attachments/` with their name, media type,
+  size, path and — for images — a `data:` URL for the chip. Nothing is written into a workspace.
+- The model receives images as multimodal image blocks and text/code/log content inline (each
+  file capped, and the turn's total capped, so one large log cannot swallow the window). Binary
+  files reach it as metadata plus an absolute path.
+- **Send to left session** appends the attachment paths to the dispatched prompt, so the worker
+  can open every screenshot and document directly. Only files inside the plugin's attachment
+  directory are forwarded.
+
 ### Turn controls
 
 - **Retry** on the error banner re-runs the failed prompt in place: the user message is never

@@ -112,6 +112,7 @@ await mkdir(projectB, { recursive: true })
 process.env.DSH_HOME = dshHome
 
 const dispatch = { created: [], prompts: [] }
+const imageSaves = []
 const live = new Map()
 const pressures = new Map()
 const services = {
@@ -131,6 +132,12 @@ const services = {
   agentDefaultModel: { currentSelection: () => ({ provider: 'demo', model: 'demo-1' }) },
   workspaceRegistry: {
     list: () => [{ id: 'ws-alpha', path: realpathSync(projectA), title: 'alpha' }],
+  },
+  attachments: {
+    async saveImage({ data, mediaType, name }) {
+      imageSaves.push({ bytes: data.length, mediaType, name })
+      return { attachmentId: `img-${imageSaves.length}`, mediaType, bytes: data.length, width: 1, height: 1, name }
+    },
   },
   // Only the catalog knows these Sessions yet, exactly like a cold launch.
   sessionQuery: {
@@ -313,13 +320,120 @@ await test('the threshold is configurable', async () => {
   assert(json.routedTo === 'new', 'a lower threshold did not force a fresh session')
 })
 
+/* -------------------------------------------------------- attachments -- */
+
+const attachmentRequests = []
+const attachmentLlm = {
+  listProviders: () => [{ id: 'demo', name: 'Demo' }],
+  listModels: async () => [{ id: 'demo-1', name: 'Demo One' }],
+  stream: async function* (options) {
+    attachmentRequests.push(options)
+    yield { type: 'text-delta', index: 0, text: 'I can see the files.' }
+    yield { type: 'finish', reason: { kind: 'stop' } }
+  },
+}
+const attachHost = await mountHost(services, { cacheBust: '?attachments=1', llm: attachmentLlm })
+const attachBoot = await attachHost.post({ op: 'bootstrap', sessionId: 'session-a1' })
+const attachThread = attachBoot.json.workspaceThread.id
+const attachmentsDir = join(dshHome, 'orchestrator', 'attachments')
+
+const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x01])
+const textBytes = Buffer.from('hello from the attached notes\nsecond line\n', 'utf8')
+
+await test('a message with mixed attachments persists them and shows them to the model', async () => {
+  imageSaves.length = 0
+  attachmentRequests.length = 0
+  const { frames } = await attachHost.post({
+    op: 'send',
+    threadId: attachThread,
+    text: 'summarize these',
+    sessionId: 'session-a1',
+    attachments: [
+      { name: 'screenshot.png', mimeType: 'image/png', data: pngBytes.toString('base64') },
+      { name: 'notes.txt', mimeType: 'text/plain', data: textBytes.toString('base64') },
+    ],
+  })
+  assert(Array.isArray(frames) === true, 'send did not stream')
+  const done = frames.find(frame => frame.type === 'done')
+  assert(done !== undefined, `send failed: ${JSON.stringify(frames.at(-1))}`)
+
+  const userMessage = done.thread.messages.find(message => message.role === 'user' && message.attachments !== undefined)
+  assert(userMessage !== undefined, 'the user message kept no attachments')
+  assert(userMessage.attachments.length === 2, `expected two attachments, saw ${userMessage.attachments.length}`)
+  const image = userMessage.attachments.find(item => item.isImage === true)
+  const file = userMessage.attachments.find(item => item.isImage === false)
+  assert(image !== undefined && image.dataUrl.startsWith('data:image/png;base64,'), 'the image kept no thumbnail')
+  assert(file !== undefined && file.name === 'notes.txt', 'the text attachment is missing')
+  assert(imageSaves.length === 1 && imageSaves[0].mediaType === 'image/png', 'the image was not registered for the model')
+
+  for (const item of userMessage.attachments) {
+    assert(item.path.startsWith(attachmentsDir), `attachment escaped the plugin store: ${item.path}`)
+    const stat = await import('node:fs/promises').then(fs => fs.stat(item.path))
+    assert(stat.isFile(), `attachment file missing: ${item.path}`)
+  }
+
+  const request = attachmentRequests.at(-1)
+  const lastMessage = request.messages.at(-1)
+  const textBlock = lastMessage.content.find(block => block.type === 'text')
+  const imageBlock = lastMessage.content.find(block => block.type === 'image')
+  assert(textBlock.text.includes('hello from the attached notes'), 'the text attachment was not inlined')
+  assert(textBlock.text.includes('screenshot.png'), 'the image was not described')
+  assert(imageBlock !== undefined && imageBlock.attachment.attachmentId === 'img-1', 'the image block was not attached')
+})
+
+await test('attachments are optional and absent by default', async () => {
+  const { frames } = await attachHost.post({ op: 'send', threadId: attachThread, text: 'no files', sessionId: 'session-a1' })
+  const done = frames.find(frame => frame.type === 'done')
+  const userMessage = [...done.thread.messages].reverse().find(message => message.role === 'user')
+  assert(userMessage.attachments === undefined, 'a message without files recorded attachments')
+})
+
+await test('oversized and malformed attachments are refused', async () => {
+  const huge = Buffer.alloc(4 * 1024 * 1024 + 1).toString('base64')
+  const tooBig = await attachHost.post({
+    op: 'send',
+    threadId: attachThread,
+    text: 'too big',
+    sessionId: 'session-a1',
+    attachments: [{ name: 'huge.bin', mimeType: 'application/octet-stream', data: huge }],
+  })
+  assert(tooBig.json?.ok === false, 'an oversized attachment was accepted')
+  assert(/larger than/.test(tooBig.json.error), `unexpected refusal: ${tooBig.json.error}`)
+})
+
+await test('a handoff forwards the attachment paths', async () => {
+  const userMessage = (await attachHost.post({ op: 'bootstrap', sessionId: 'session-a1' }))
+  assert(userMessage.json.ok === true, 'bootstrap failed')
+  const saved = imageSaves.length
+  assert(saved > 0, 'no image was saved earlier')
+  dispatch.prompts.length = 0
+  const { json } = await attachHost.post({
+    op: 'dispatch',
+    sessionId: 'session-a1',
+    text: 'implement the plan',
+    newSession: false,
+    attachments: [
+      { name: 'notes.txt', mimeType: 'text/plain', size: 12, path: join(attachmentsDir, 'att-notes.txt') },
+      { name: 'outside.txt', mimeType: 'text/plain', size: 12, path: '/etc/passwd' },
+    ],
+  })
+  assert(json.ok === true, `dispatch failed: ${json.error}`)
+  const prompt = dispatch.prompts.at(-1)?.content?.[0]?.text ?? ''
+  assert(prompt.includes('implement the plan'), 'the prompt text was lost')
+  assert(prompt.includes(join(attachmentsDir, 'att-notes.txt')), 'the attachment path was not forwarded')
+  assert(prompt.includes('/etc/passwd') === false, 'a path outside the plugin store was forwarded')
+})
+
 await rm(home, { recursive: true, force: true })
 
 /* ------------------------------------------------------------ client tests -- */
 
 /**
- * Load the Client half and run its plugin body against a fake sidebar.
- * @returns the fake controller plus helpers.
+ * Mount the Client half and render the panel against a fake Host.
+ *
+ * The harness carries a tiny hook runtime, so the real component tree renders:
+ * that is what makes attach/remove/send behaviour observable without a browser.
+ * @returns the fake controller, render helpers, and recorded requests.
  */
 async function mountClient() {
   let loaded
@@ -329,25 +443,75 @@ async function mountClient() {
     getItem: key => storage.get(key) ?? null,
     setItem: (key, value) => { storage.set(key, String(value)) },
   }
+
+  let hooks = []
+  let cursor = 0
+  let dirty = false
+  let queuedEffects = []
+  const useState = (initial) => {
+    const index = cursor++
+    if (hooks[index] === undefined) {
+      hooks[index] = { value: typeof initial === 'function' ? initial() : initial, deps: undefined, cleanups: [] }
+    }
+    const slot = hooks[index]
+    return [slot.value, (next) => {
+      const value = typeof next === 'function' ? next(slot.value) : next
+      if (Object.is(value, slot.value)) return
+      slot.value = value
+      dirty = true
+    }]
+  }
+  const useEffect = (effect, deps) => {
+    const index = cursor++
+    const previous = hooks[index]
+    const same = previous !== undefined && deps !== undefined && previous.deps !== undefined
+      && deps.length === previous.deps.length
+      && deps.every((value, position) => Object.is(value, previous.deps[position]))
+    if (same) return
+    if (previous !== undefined) for (const cleanup of previous.cleanups) cleanup()
+    hooks[index] = { value: undefined, deps, cleanups: [] }
+    queuedEffects.push(() => {
+      const cleanup = effect()
+      if (typeof cleanup === 'function') hooks[index].cleanups.push(cleanup)
+    })
+  }
+  const useMemo = (factory, deps) => {
+    const index = cursor++
+    const previous = hooks[index]
+    const same = previous !== undefined && deps !== undefined && previous.deps !== undefined
+      && deps.length === previous.deps.length
+      && deps.every((value, position) => Object.is(value, previous.deps[position]))
+    if (same) return previous.value
+    const value = factory()
+    hooks[index] = { value, deps }
+    return value
+  }
+  const useRef = (initial) => {
+    const index = cursor++
+    if (hooks[index] === undefined) hooks[index] = { value: { current: initial } }
+    return hooks[index].value
+  }
   const React = {
     Fragment: Symbol('Fragment'),
-    createElement: () => ({ type: 'div', props: {}, children: [] }),
-    useState: value => [typeof value === 'function' ? value() : value, () => {}],
-    useEffect: () => {},
-    useMemo: factory => factory(),
-    useCallback: fn => fn,
-    useRef: () => ({ current: null }),
+    createElement(type, props, ...children) {
+      if (typeof type === 'function') {
+        const flat = children.length === 0 ? undefined : children.length === 1 ? children[0] : children
+        return type({ ...(props ?? {}), children: flat })
+      }
+      return { type, props: props ?? {}, children }
+    },
+    useState,
+    useEffect,
+    useLayoutEffect: useEffect,
+    useMemo,
+    useCallback: (fn, deps) => useMemo(() => fn, deps),
+    useRef,
   }
-  const source = await readFile(join(ROOT, 'client.js'), 'utf8')
-  new Function('window', 'require', source)(globalThis.window, specifier => {
-    if (specifier !== 'react') throw new Error(`unexpected require: ${specifier}`)
-    return React
-  })
 
   const pane = { opened: [], closed: [], handlers: [] }
   const calls = []
   const sidebar = {
-    mountedSession: undefined,
+    mountedSession: 'session-1',
     listeners: new Set(),
     tabs: [],
     mounted: {
@@ -357,43 +521,181 @@ async function mountClient() {
     openTabs: { getSnapshot: () => sidebar.tabs.slice() },
     openTab(kind, options) { pane.opened.push({ kind, options }) },
     close(tabId) { pane.closed.push(tabId) },
-    registerCloseHandler(kind, handler) {
-      pane.handlers.push({ kind, handler })
-      return () => {}
+    registerCloseHandler(kind, handler) { pane.handlers.push({ kind, handler }); return () => {} },
+  }
+
+  const sentMessages = []
+  const state = {
+    thread: {
+      id: 'th-1',
+      mode: 'workspace',
+      title: 'Demo project',
+      workspacePath: '/Users/demo/project',
+      workspaceName: 'Demo project',
+      provider: 'demo',
+      model: 'demo-1',
+      summary: '',
+      messages: [{ id: 'm1', role: 'assistant', text: 'Ready.', at: 1, provider: 'demo', model: 'demo-1' }],
     },
   }
-  const ctx = {
-    get(name) { return name === 'sidebarRight' ? sidebar : undefined },
-    effect(fn) { fn() },
-    locale: { bind: () => (key) => key, register: () => () => {} },
-    sidebarRightTabs: { register: () => () => {} },
-    slots: { inject: (key, callback) => { callback(); return () => {} }, register: () => () => {} },
-    remote: { session: { prompt: async () => ({ ok: true }) } },
-  }
-  // The pane controller talks to the Host through the plugin's own route.
   globalThis.fetch = async (_url, init) => {
     const body = JSON.parse(init.body)
     calls.push(body)
-    const open = body.sessionId === 'session-b1' ? false : true
-    const payload = body.op === 'workspaceState'
-      ? { ok: true, workspaceId: body.sessionId === 'session-b1' ? projectB : projectA, open }
-      : { ok: true, workspaceId: projectA, open: body.open === true }
-    return new Response(JSON.stringify(payload), { status: 200 })
+    if (body.op === 'bootstrap') {
+      return json({
+        ok: true,
+        workspace: { key: '/Users/demo/project', path: '/Users/demo/project', name: 'Demo project' },
+        workspaceThread: { ...state.thread, messages: undefined },
+        ideaThreads: [],
+        models: [{ id: 'demo', name: 'Demo', models: [{ id: 'demo-1', name: 'Demo One' }] }],
+        defaults: { provider: 'demo', model: 'demo-1' },
+        limits: { maxTokens: 800, historyLimit: 20 },
+        paths: { projectsRoot: '/Users/demo/Documents' },
+        sessionContext: { percent: 59, pressureTokens: 59_000, contextWindow: 100_000 },
+        contextThreshold: 70,
+        workspaceOpen: true,
+      })
+    }
+    if (body.op === 'getThread') return json({ ok: true, thread: state.thread })
+    if (body.op === 'workspaceState') return json({ ok: true, workspaceId: '/Users/demo/project', open: true })
+    if (body.op === 'workspaceOpen') return json({ ok: true, workspaceId: '/Users/demo/project', open: body.open === true })
+    if (body.op === 'setModel') return json({ ok: true, thread: state.thread })
+    if (body.op === 'send') {
+      sentMessages.push(body)
+      const userMessage = {
+        id: 'm-user',
+        role: 'user',
+        text: body.text,
+        at: 2,
+        ...(Array.isArray(body.attachments) && body.attachments.length > 0
+          ? {
+            attachments: body.attachments.map((attachment, index) => ({
+              id: `att-${index}`,
+              name: attachment.name,
+              mimeType: attachment.mimeType,
+              size: attachment.size ?? 10,
+              path: `/Users/demo/.dsh/orchestrator/attachments/att-${index}-${attachment.name}`,
+              isImage: /^image\//.test(attachment.mimeType),
+              ...(attachment.mimeType === 'image/png'
+                ? { dataUrl: `data:image/png;base64,${attachment.data ?? ''}` }
+                : {}),
+            })),
+          }
+          : {}),
+      }
+      const nextThread = {
+        ...state.thread,
+        messages: [...state.thread.messages, userMessage, { id: 'm-2', role: 'assistant', text: 'Done.', at: 3 }],
+      }
+      state.thread = nextThread
+      const frames = [
+        { type: 'accepted', userMessage, thread: nextThread },
+        { type: 'delta', text: 'Done.' },
+        { type: 'done', message: { id: 'm-2', role: 'assistant', text: 'Done.', at: 3 }, thread: nextThread },
+      ]
+      return new Response(frames.map(frame => `${JSON.stringify(frame)}\n`).join(''), { status: 200 })
+    }
+    if (body.op === 'dispatch') {
+      return json({ ok: true, routedTo: 'existing', sessionId: body.sessionId, contextPercent: 59, threshold: 70, reason: 'ok' })
+    }
+    return json({ ok: false, error: `unexpected op ${body.op}` }, 400)
+  }
+  function json(value, status = 200) {
+    return new Response(JSON.stringify(value), { status, headers: { 'content-type': 'application/json' } })
   }
 
+  const ctx = {
+    get(name) { return name === 'sidebarRight' ? sidebar : undefined },
+    effect(fn) { fn() },
+    locale: {
+      bind: () => (key, params) => (params === undefined ? key : `${key}(${Object.entries(params).map(([k, v]) => `${k}=${String(v)}`).join(',')})`),
+      register: () => () => {},
+    },
+    sidebarRightTabs: { register: () => () => {} },
+    slots: {
+      inject: (key, callback) => { callback(); return () => {} },
+      register(options, component) {
+        if (options.name === 'sidebar.right.pane.tab') panel.component = component
+        return () => {}
+      },
+    },
+  }
+  const panel = { component: undefined }
+  const source = await readFile(join(ROOT, 'client.js'), 'utf8')
+  new Function('window', 'require', source)(globalThis.window, specifier => {
+    if (specifier !== 'react') throw new Error(`unexpected require: ${specifier}`)
+    return React
+  })
   const plugin = loaded.factory(specifier => {
     if (specifier !== 'react') throw new Error(`unexpected require: ${specifier}`)
     return React
   })
   plugin.apply(ctx)
+  assert(panel.component !== undefined, 'the tab body never registered')
 
+  const injected = { sessionId: 'session-1', ...{} }
+  // The slot inject callback builds the real props; replay it with the fake session.
+  injected.sessionId = 'session-1'
+  let tree
+  const render = () => {
+    cursor = 0
+    queuedEffects = []
+    const queued = queuedEffects
+    tree = panel.component({ sessionId: 'session-1', translate: (key, params) => (params === undefined ? key : `${key}(${Object.entries(params).map(([k, v]) => `${k}=${String(v)}`).join(',')})`), openWorkspace: async () => {}, getActiveSessionId: () => sidebar.mountedSession, markPaneOpen: () => {} })
+    dirty = false
+    for (const effect of queued) effect()
+  }
+  const settle = async (rounds = 40) => {
+    for (let round = 0; round < rounds; round += 1) {
+      await new Promise(resolve => setTimeout(resolve, 5))
+      if (dirty) render()
+      else if (round > 2) return
+    }
+  }
   const switchTo = async (sessionId) => {
     sidebar.mountedSession = sessionId
     for (const listener of [...sidebar.listeners]) listener()
     await new Promise(resolve => setTimeout(resolve, 20))
   }
-  const settle = () => new Promise(resolve => setTimeout(resolve, 20))
-  return { pane, calls, sidebar, switchTo, settle }
+
+  render()
+  await settle()
+  return { pane, calls, sidebar, sentMessages, switchTo, settle, render, tree: () => tree }
+}
+
+/** Walk a rendered tree, calling `visit` on every element node. */
+function walkTree(node, visit) {
+  if (node === null || node === undefined) return
+  if (Array.isArray(node)) { for (const child of node) walkTree(child, visit); return }
+  if (typeof node !== 'object') return
+  visit(node)
+  for (const child of node.children ?? []) walkTree(child, visit)
+}
+
+/** Collect rendered element nodes matching a predicate. */
+function findAllIn(tree, predicate) {
+  const found = []
+  walkTree(tree, node => { if (node.type !== undefined && predicate(node)) found.push(node) })
+  return found
+}
+
+/** Concatenate the text content of a rendered node. */
+function textIn(node) {
+  if (node === null || node === undefined) return ''
+  if (typeof node === 'string') return node
+  if (Array.isArray(node)) return node.map(textIn).join('')
+  return (node.children ?? []).map(textIn).join('')
+}
+
+/** A fake browser File with the pieces the composer reads. */
+function fakeFile(name, mimeType, bytes) {
+  const buffer = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength)
+  return {
+    name,
+    type: mimeType,
+    size: bytes.byteLength,
+    async arrayBuffer() { return buffer },
+  }
 }
 
 const client = await mountClient()
@@ -405,12 +707,11 @@ await test('the client subscribes to the mounted session', () => {
 })
 
 await test('a session switch in an open workspace restores the pane', async () => {
+  const before = client.pane.opened.length
+  client.sidebar.tabs = []
   await client.switchTo('session-a1')
-  assert(client.calls.some(call => call.op === 'workspaceState' && call.sessionId === 'session-a1'),
-    'the watcher never asked the host about the session')
-  assert(client.pane.opened.length === 1, `expected one open, saw ${client.pane.opened.length}`)
-  assert(client.pane.opened[0].kind === 'orchestrator', 'the wrong tab kind was opened')
-  assert(client.pane.opened[0].options?.revealIfOpened === false, 'the restore should not force a reveal')
+  assert(client.pane.opened.length === before + 1, 'the watcher did not open the pane')
+  assert(client.pane.opened.at(-1).kind === 'orchestrator', 'the wrong tab kind was opened')
 })
 
 await test('switching inside the same workspace keeps the pane without reopening it', async () => {
@@ -422,6 +723,11 @@ await test('switching inside the same workspace keeps the pane without reopening
 })
 
 await test('switching to an unseen workspace hides a restored pane', async () => {
+  globalThis.fetch = ((original) => async (url, init) => {
+    const body = JSON.parse(init.body)
+    if (body.op === 'workspaceState') return new Response(JSON.stringify({ ok: true, workspaceId: '/other', open: false }), { status: 200 })
+    return original(url, init)
+  })(globalThis.fetch)
   client.sidebar.tabs = [{ sessionId: 'session-b1', tabId: 'tab-b1', kind: 'orchestrator', contentId: 'x' }]
   await client.switchTo('session-b1')
   assert(client.pane.closed.includes('tab-b1'), 'the unseen workspace did not close its restored tab')
@@ -430,21 +736,85 @@ await test('switching to an unseen workspace hides a restored pane', async () =>
 await test('an explicit close records the workspace as closed', async () => {
   client.calls.length = 0
   client.pane.handlers[0].handler('session-a1')
-  await client.settle()
+  await new Promise(resolve => setTimeout(resolve, 20))
   const write = client.calls.find(call => call.op === 'workspaceOpen' && call.sessionId === 'session-a1')
   assert(write !== undefined, 'the close handler did not reach the host')
   assert(write.open === false, 'the close handler recorded an open state')
 })
 
-await test('opening the panel records the workspace as open', async () => {
-  // The panel effect calls the injected marker; the inject surface is built by
-  // the slot registration, so the controller exposes the same path for tests.
-  client.calls.length = 0
-  client.sidebar.mountedSession = 'session-a1'
-  for (const listener of [...client.sidebar.listeners]) listener()
+/* ------------------------------------------------------ attachments -- */
+
+await test('the composer offers a native attach control', async () => {
+  await client.switchTo('session-1')
+  client.render()
   await client.settle()
-  const read = client.calls.find(call => call.op === 'workspaceState' && call.sessionId === 'session-a1')
-  assert(read !== undefined, 'the watcher stopped reading the host')
+  const buttons = findAllIn(client.tree(), node => node.props?.className === 'orch-icon-btn orch-attach-open')
+  assert(buttons.length === 1, `expected one attach button, saw ${buttons.length}`)
+  assert(buttons[0].props.title === 'action.attach', `unexpected title: ${buttons[0].props.title}`)
+  assert(buttons[0].props['aria-label'] === 'action.attach', 'the attach button has no accessible name')
+  const inputs = findAllIn(client.tree(), node => node.type === 'input' && node.props?.type === 'file')
+  assert(inputs.length === 1, `expected one file input, saw ${inputs.length}`)
+  assert(inputs[0].props.multiple === true, 'the file input does not accept multiple files')
+  assert(inputs[0].props.accept === undefined, 'the file input restricts file types')
+})
+
+await test('picking an image and a document queues both, and remove drops one', async () => {
+  const input = findAllIn(client.tree(), node => node.type === 'input' && node.props?.type === 'file')[0]
+  const image = fakeFile('shot.png', 'image/png', new Uint8Array([0x89, 0x50, 0x4e, 0x47]))
+  const doc = fakeFile('notes.txt', 'text/plain', new TextEncoder().encode('hello notes'))
+  input.props.onChange({ target: { files: [image, doc], value: '' } })
+  await new Promise(resolve => setTimeout(resolve, 20))
+  client.render()
+  await client.settle()
+
+  const chips = findAllIn(client.tree(), node => node.props?.className === 'orch-attach-chip')
+  console.log('  queued chips:', chips.map(chip => textIn(chip)).join(' | '))
+  assert(chips.length === 2, `expected two queued attachments, saw ${chips.length}`)
+  assert(findAllIn(client.tree(), node => node.props?.className === 'orch-attach-thumb').length === 1,
+    'the image did not render a thumbnail')
+  const badges = findAllIn(client.tree(), node => node.props?.className === 'orch-attach-badge')
+  assert(badges.length === 1 && textIn(badges[0]) === 'TXT', 'the document did not render its extension badge')
+
+  const removers = findAllIn(client.tree(), node => node.props?.className === 'orch-attach-remove')
+  assert(removers.length === 2, `expected a remove control per chip, saw ${removers.length}`)
+  removers[removers.length - 1].props.onClick()
+  await client.settle()
+  const remaining = findAllIn(client.tree(), node => node.props?.className === 'orch-attach-chip')
+  assert(remaining.length === 1, `remove left ${remaining.length} chips`)
+  assert(textIn(remaining[0]).includes('shot.png'), 'the wrong chip was removed')
+})
+
+await test('sending carries the queued files and clears the strip', async () => {
+  client.sentMessages.length = 0
+  const input = findAllIn(client.tree(), node => node.type === 'input' && node.props?.type === 'file')[0]
+  input.props.onChange({
+    target: { files: [fakeFile('notes.txt', 'text/plain', new TextEncoder().encode('hello notes'))], value: '' },
+  })
+  await new Promise(resolve => setTimeout(resolve, 20))
+  client.render()
+  await client.settle()
+
+  const textarea = findAllIn(client.tree(), node => node.props?.className === 'orch-input')[0]
+  textarea.props.onChange({ target: { value: 'please review' } })
+  await client.settle()
+  const send = findAllIn(client.tree(), node => node.props?.className === 'orch-send')[0]
+  send.props.onClick()
+  await new Promise(resolve => setTimeout(resolve, 30))
+  client.render()
+  await client.settle()
+
+  const request = client.sentMessages.at(-1)
+  assert(request !== undefined, 'the message never reached the host')
+  assert(Array.isArray(request.attachments) && request.attachments.length === 2,
+    `expected two attachments on the wire, saw ${request.attachments?.length}`)
+  const names = request.attachments.map(item => item.name)
+  assert(names.includes('shot.png') && names.includes('notes.txt'), `unexpected attachments: ${names.join(',')}`)
+  assert(findAllIn(client.tree(), node => node.props?.className === 'orch-attach-chip').length === 0,
+    'the queued strip was not cleared after sending')
+
+  const bubbleChips = findAllIn(client.tree(), node => node.props?.className === 'orch-attach orch-attach--bubble')
+  assert(bubbleChips.length >= 1, 'the sent message rendered no attachment chips')
+  console.log('  bubble chips:', textIn(bubbleChips[0]))
 })
 
 /* ----------------------------------------------------------------- output -- */

@@ -25,7 +25,7 @@ const ROUTE_PATH = '/orchestrator'
 /** Store generation written into the data file; a mismatch starts a fresh store. */
 const STORE_VERSION = 1
 /** Largest request body accepted, in bytes. */
-const MAX_BODY_BYTES = 1_000_000
+const MAX_BODY_BYTES = 32_000_000
 /** Cap on a single stored message's length. */
 const MAX_MESSAGE_CHARS = 24_000
 /** Defaults merged under the bundle row's `config`. */
@@ -137,11 +137,12 @@ async function respond(ctx, log, store, running, config, req, res) {
       return
     }
     case 'dispatch': {
-      const text = typeof body.text === 'string' ? body.text.trim().slice(0, MAX_MESSAGE_CHARS) : ''
-      if (text === '') {
+      if (typeof body.text !== 'string' || body.text.trim() === '') {
         sendJson(res, 400, { ok: false, error: 'empty prompt' })
         return
       }
+      const attachments = Array.isArray(body.attachments) ? body.attachments : []
+      const promptText = `${String(body.text).trim().slice(0, MAX_MESSAGE_CHARS)}${attachmentHandoff(store, attachments)}`
       const workspace = await resolveWorkspace(services, body.sessionId, body.activeSessionId)
       const usage = contextUsage(services, body.sessionId)
       const threshold = clampInteger(config.contextThreshold, 1, 100, DEFAULT_CONFIG.contextThreshold)
@@ -190,7 +191,7 @@ async function respond(ctx, log, store, running, config, req, res) {
           requestId: randomUUID(),
           sessionId: targetSessionId,
           mode: 'queue',
-          content: [{ type: 'text', text }],
+          content: [{ type: 'text', text: promptText.trim() }],
         }, new AbortController().signal)
       } catch (error) {
         sendJson(res, 200, {
@@ -391,7 +392,17 @@ async function respond(ctx, log, store, running, config, req, res) {
         sendJson(res, 400, { ok: false, error: 'empty message' })
         return
       }
-      await streamReply(ctx, log, store, running, config, services, thread, body, text, res, { appendUser: true })
+      let attachments = []
+      try {
+        attachments = await saveAttachments(store, ctx, body.attachments)
+      } catch (error) {
+        sendJson(res, 400, { ok: false, error: messageOf(error) })
+        return
+      }
+      await streamReply(ctx, log, store, running, config, services, thread, body, text, res, {
+        appendUser: true,
+        attachments,
+      })
       return
     }
     case 'regenerate': {
@@ -415,7 +426,10 @@ async function respond(ctx, log, store, running, config, req, res) {
         sendJson(res, 400, { ok: false, error: 'this thread has no prompt to regenerate' })
         return
       }
-      await streamReply(ctx, log, store, running, config, services, thread, body, lastUser.text, res, { appendUser: false })
+      await streamReply(ctx, log, store, running, config, services, thread, body, lastUser.text, res, {
+        appendUser: false,
+        attachments: Array.isArray(lastUser.attachments) ? lastUser.attachments : [],
+      })
       return
     }
     default:
@@ -472,6 +486,9 @@ async function streamReply(ctx, log, store, running, config, services, thread, b
       text,
       at: now,
       ...(workspace === undefined ? {} : { workspacePath: workspace.path }),
+      ...(Array.isArray(options.attachments) && options.attachments.length > 0
+        ? { attachments: options.attachments }
+        : {}),
     }
     thread.messages.push(userMessage)
     thread.updatedAt = now
@@ -502,6 +519,7 @@ async function streamReply(ctx, log, store, running, config, services, thread, b
       sessionId: typeof body.sessionId === 'string' ? body.sessionId : undefined,
       config,
       emit,
+      attachments: Array.isArray(options.attachments) ? options.attachments : [],
       signal: abort.signal,
     })
     answer = turn.text
@@ -670,6 +688,206 @@ function resolveSessionSummary(services, sessionId) {
     title: title ?? 'Untitled session',
     cwd: firstString(session.header?.cwd),
   }
+}
+
+/* ----------------------------------------------------------- attachments -- */
+
+/** Directory under the plugin store that holds uploaded bytes. */
+const ATTACHMENT_DIR = 'attachments'
+/** Largest single attachment accepted, before base64 expansion. */
+const MAX_ATTACHMENT_BYTES = 4 * 1024 * 1024
+/** Attachments allowed on one message. */
+const MAX_ATTACHMENTS = 6
+/** Characters of one text attachment included in the model turn. */
+const MAX_ATTACHMENT_TEXT_CHARS = 20_000
+/** Characters of all text attachments included in one model turn. */
+const MAX_ATTACHMENT_TEXT_TOTAL = 40_000
+
+/** Media types treated as images for multimodal blocks. */
+const IMAGE_MIME_PATTERN = /^image\/(png|jpeg|jpg|webp|gif)$/i
+/** Extensions the model receives inline rather than as a path reference. */
+const TEXT_EXTENSIONS = new Set([
+  '.txt', '.md', '.markdown', '.json', '.jsonc', '.yaml', '.yml', '.toml', '.ini', '.cfg', '.csv', '.tsv',
+  '.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.css', '.scss', '.sass', '.html', '.htm', '.xml', '.svg',
+  '.py', '.rb', '.go', '.rs', '.java', '.kt', '.swift', '.c', '.h', '.cc', '.cpp', '.hpp', '.cs', '.php',
+  '.sh', '.bash', '.zsh', '.fish', '.ps1', '.sql', '.log', '.env', '.gitignore', '.dockerfile', '.tex',
+])
+
+/**
+ * Whether a media type names an image the model can read.
+ * @param mimeType - declared media type.
+ * @returns whether it is a supported image type.
+ */
+function isImageMime(mimeType) {
+  return typeof mimeType === 'string' && IMAGE_MIME_PATTERN.test(mimeType)
+}
+
+/**
+ * Whether a file's text should be inlined into the model turn.
+ * @param name - display filename.
+ * @param mimeType - declared media type.
+ * @returns whether the contents are treated as text.
+ */
+function isTextAttachment(name, mimeType) {
+  if (typeof mimeType === 'string' && /^text\//i.test(mimeType)) return true
+  if (typeof mimeType === 'string' && /\/(json|xml|yaml|x-sh|javascript|typescript)/i.test(mimeType)) return true
+  const lower = String(name ?? '').toLowerCase()
+  const dot = lower.lastIndexOf('.')
+  return dot >= 0 && TEXT_EXTENSIONS.has(lower.slice(dot))
+}
+
+/**
+ * Reduce a browser-supplied name to one safe display and file name.
+ * @param value - proposed name.
+ * @returns a basename without traversal or control characters.
+ */
+function sanitizeAttachmentName(value) {
+  const base = String(value ?? '').split(/[\\/]/).pop() ?? ''
+  const cleaned = base.replace(/[\u0000-\u001f\u007f]/g, '').replace(/^\.+/, '').trim()
+  if (cleaned === '') return 'attachment'
+  return cleaned.slice(0, 120)
+}
+
+/**
+ * Persist one message's attachments inside the plugin's own store.
+ *
+ * Images also become durable references through `ctx.attachments`, which is what
+ * lets the model see them; every file keeps a copy under the plugin directory so
+ * the UI and the worker session can reach it. Nothing is written inside a user
+ * workspace.
+ * @param store - thread store owning the attachments directory.
+ * @param ctx - Host context carrying the attachment service.
+ * @param items - wire attachments (`name`, `mimeType`, `data` as base64).
+ * @returns stored attachment records for the message.
+ */
+async function saveAttachments(store, ctx, items) {
+  if (Array.isArray(items) === false || items.length === 0) return []
+  if (items.length > MAX_ATTACHMENTS) throw new Error(`at most ${MAX_ATTACHMENTS} attachments are allowed`)
+  const directory = store.attachmentDir()
+  await mkdir(directory, { recursive: true })
+  const service = safeCall(() => ctx.get('attachments'))
+  const saved = []
+  for (const item of items) {
+    if (isRecord(item) === false) throw new Error('an attachment is malformed')
+    const data = typeof item.data === 'string' ? item.data : ''
+    if (data === '') throw new Error('an attachment is empty')
+    let bytes
+    try {
+      bytes = Buffer.from(data, 'base64')
+    } catch {
+      throw new Error('an attachment is not valid base64')
+    }
+    if (bytes.length === 0) throw new Error('an attachment is empty')
+    if (bytes.length > MAX_ATTACHMENT_BYTES) {
+      throw new Error(`"${sanitizeAttachmentName(item.name)}" is larger than ${Math.round(MAX_ATTACHMENT_BYTES / 1024 / 1024)} MB`)
+    }
+    const name = sanitizeAttachmentName(item.name)
+    const mimeType = typeof item.mimeType === 'string' && item.mimeType !== ''
+      ? item.mimeType.slice(0, 120)
+      : 'application/octet-stream'
+    const id = `att_${randomUUID()}`
+    const filePath = join(directory, `${id}-${name}`)
+    await writeFile(filePath, bytes)
+    const image = isImageMime(mimeType)
+    let imageRef
+    if (image && service !== undefined && typeof service.saveImage === 'function') {
+      // Failure here must not lose the file: the turn continues with the path.
+      imageRef = await Promise.resolve()
+        .then(() => service.saveImage({ data: new Uint8Array(bytes), mediaType: mimeType, name }))
+        .catch(() => undefined)
+    }
+    saved.push({
+      id,
+      name,
+      mimeType,
+      size: bytes.length,
+      path: filePath,
+      isImage: image,
+      ...(image ? { dataUrl: `data:${mimeType};base64,${data}` } : {}),
+      ...(imageRef === undefined ? {} : { imageRef }),
+    })
+  }
+  return saved
+}
+
+/**
+ * Build the model-facing content blocks for one user message with attachments.
+ *
+ * Text-like files are inlined (bounded, so one large log cannot swallow the
+ * window); everything else contributes its metadata and absolute path, which the
+ * worker session can open directly.
+ * @param text - the user's prompt.
+ * @param attachments - stored attachment records.
+ * @returns content blocks for the request message.
+ */
+async function attachmentContent(text, attachments) {
+  const blocks = []
+  if (typeof text === 'string' && text !== '') blocks.push({ type: 'text', text })
+  if (attachments.length === 0) return blocks.length === 0 ? [{ type: 'text', text: '' }] : blocks
+
+  const lines = ['', 'Attached files:']
+  let budget = MAX_ATTACHMENT_TEXT_TOTAL
+  for (const attachment of attachments) {
+    const sizeLabel = formatBytes(attachment.size)
+    if (attachment.isImage) {
+      lines.push(`- ${attachment.name} (${attachment.mimeType}, ${sizeLabel}) — image attached to this message.`)
+      if (attachment.imageRef !== undefined) blocks.push({ type: 'image', attachment: attachment.imageRef })
+      continue
+    }
+    if (isTextAttachment(attachment.name, attachment.mimeType) && budget > 0) {
+      let body = ''
+      try {
+        const raw = await readFile(attachment.path)
+        const candidate = raw.subarray(0, MAX_ATTACHMENT_TEXT_CHARS).toString('utf8')
+        body = raw.length > MAX_ATTACHMENT_TEXT_CHARS ? `${candidate}\n… truncated` : candidate
+      } catch {
+        body = ''
+      }
+      if (body !== '') {
+        const allowed = Math.min(budget, MAX_ATTACHMENT_TEXT_CHARS)
+        const excerpt = body.length > allowed ? `${body.slice(0, allowed)}\n… truncated` : body
+        budget -= Math.min(excerpt.length, allowed)
+        lines.push(`- ${attachment.name} (${attachment.mimeType}, ${sizeLabel}) saved at ${attachment.path}`)
+        lines.push('```', excerpt, '```')
+        continue
+      }
+    }
+    lines.push(`- ${attachment.name} (${attachment.mimeType}, ${sizeLabel}) saved at ${attachment.path} — binary or unreadable, read it from that path if needed.`)
+  }
+  if (blocks.length === 0) blocks.push({ type: 'text', text: '' })
+  blocks[0] = { type: 'text', text: `${blocks[0].text}${lines.join('\n')}` }
+  return blocks
+}
+
+/**
+ * Render a byte count for humans.
+ * @param bytes - size in bytes.
+ * @returns a short label such as `12.3 KB`.
+ */
+function formatBytes(bytes) {
+  const value = typeof bytes === 'number' && Number.isFinite(bytes) ? bytes : 0
+  if (value < 1024) return `${value} B`
+  if (value < 1024 * 1024) return `${(value / 1024).toFixed(1)} KB`
+  return `${(value / 1024 / 1024).toFixed(1)} MB`
+}
+
+/**
+ * The instruction trailer that tells the worker where the files are.
+ * @param store - thread store owning the attachments directory.
+ * @param attachments - stored attachment records.
+ * @returns text to append to a dispatched prompt, or an empty string.
+ */
+function attachmentHandoff(store, attachments) {
+  if (Array.isArray(attachments) === false || attachments.length === 0) return ''
+  const directory = store.attachmentDir()
+  const lines = ['', 'Attached files (open them with your read/search tools):']
+  for (const attachment of attachments) {
+    if (typeof attachment?.path !== 'string' || attachment.path === '') continue
+    // Only paths this plugin wrote are forwarded, never an arbitrary client path.
+    if (attachment.path.startsWith(`${directory}/`) === false) continue
+    lines.push(`- ${attachment.path} (${attachment.name ?? 'file'}, ${attachment.mimeType ?? 'application/octet-stream'}, ${formatBytes(attachment.size)})`)
+  }
+  return lines.length > 1 ? lines.join('\n') : ''
 }
 
 /* --------------------------------------------------------------- context -- */
@@ -1162,6 +1380,7 @@ let MATCHER_CACHE
  */
 async function runOrchestratorTurn(input) {
   const { llm, thread, selection, workspace, worker, services, sessionId, config, emit, signal } = input
+  const currentAttachments = Array.isArray(input.attachments) ? input.attachments : []
   const root = workspace?.path
   // Workspace mode owns the project tools; Idea mode advertises none at all, so a
   // model can never try to call one there.
@@ -1177,6 +1396,17 @@ async function runOrchestratorTurn(input) {
     tools: inspection.specs.map(spec => spec.name),
   })
   const working = requestMessages(thread, config.historyLimit)
+  if (currentAttachments.length > 0) {
+    // Only the message being sent carries its files; history keeps plain text so
+    // a screenshot is not re-billed on every later turn.
+    const last = working[working.length - 1]
+    if (last?.role === 'user') {
+      last.content = await attachmentContent(
+        last.content.map(block => block.text ?? '').join(''),
+        currentAttachments,
+      )
+    }
+  }
   const maxTokens = Math.max(256, Number(config.maxTokens) || DEFAULT_CONFIG.maxTokens)
   let text = ''
   let failure
@@ -1963,6 +2193,10 @@ function createStore(ctx, log) {
     workspaceOpenState() {
       return { ...data.workspaceOpenState }
     },
+    /** Directory holding this plugin's uploaded attachment bytes. */
+    attachmentDir() {
+      return join(directory, ATTACHMENT_DIR)
+    },
     /** Persist the whole store, serialized against concurrent writers. */
     save() {
       writing = writing.then(async () => {
@@ -2028,6 +2262,26 @@ function normalizeMessage(value) {
     ...(firstString(value.source) ? { source: firstString(value.source) } : {}),
     ...(firstString(value.sourceThreadId) ? { sourceThreadId: firstString(value.sourceThreadId) } : {}),
     ...(value.interrupted === true ? { interrupted: true } : {}),
+    ...(Array.isArray(value.attachments) ? { attachments: value.attachments.map(normalizeAttachment).filter(Boolean) } : {}),
+  }
+}
+
+/**
+ * Validate one stored attachment record.
+ * @param value - stored value.
+ * @returns the normalized record, or undefined.
+ */
+function normalizeAttachment(value) {
+  if (isRecord(value) === false || typeof value.path !== 'string') return undefined
+  return {
+    id: firstString(value.id) ?? `att_${randomUUID()}`,
+    name: sanitizeAttachmentName(value.name),
+    mimeType: firstString(value.mimeType) ?? 'application/octet-stream',
+    size: numberOr(value.size, 0),
+    path: value.path,
+    isImage: value.isImage === true,
+    ...(firstString(value.dataUrl) ? { dataUrl: value.dataUrl } : {}),
+    ...(isRecord(value.imageRef) ? { imageRef: value.imageRef } : {}),
   }
 }
 
@@ -2154,6 +2408,26 @@ function toMessage(message) {
     ...(message.source ? { source: message.source } : {}),
     ...(message.sourceThreadId ? { sourceThreadId: message.sourceThreadId } : {}),
     ...(message.interrupted === true ? { interrupted: true } : {}),
+    ...(Array.isArray(message.attachments) && message.attachments.length > 0
+      ? { attachments: message.attachments.map(toAttachment) }
+      : {}),
+  }
+}
+
+/**
+ * The wire form of one attachment: metadata, its path, and an image thumbnail.
+ * @param attachment - stored attachment record.
+ * @returns the Client-facing record.
+ */
+function toAttachment(attachment) {
+  return {
+    id: attachment.id,
+    name: attachment.name,
+    mimeType: attachment.mimeType,
+    size: attachment.size,
+    path: attachment.path,
+    isImage: attachment.isImage === true,
+    ...(attachment.dataUrl ? { dataUrl: attachment.dataUrl } : {}),
   }
 }
 

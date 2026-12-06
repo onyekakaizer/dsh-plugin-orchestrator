@@ -31,6 +31,10 @@ window.__ModuleLoader__.load({
     const NS = 'orchestrator'
     /** Browser-local presentation state; threads live on the Host. */
     const UI_KEY = 'dsh.orchestrator.ui.v1'
+    /** Largest attachment the composer accepts, matching the Host cap. */
+    const MAX_ATTACHMENT_BYTES = 4 * 1024 * 1024
+    /** Attachments allowed on one message. */
+    const MAX_ATTACHMENTS = 6
     /** Cold-start attempts to resolve an already-open workspace. */
     const COLD_START_RETRIES = 2
     /** Backoff unit for those attempts, in milliseconds. */
@@ -66,6 +70,11 @@ window.__ModuleLoader__.load({
       'note.dispatchedNew': 'Started a fresh session in this workspace — the previous one was {percent}% full.',
       'note.dispatchedNewPlain': 'Started a fresh session in this workspace.',
       'action.dispatchHintCtx': 'Sends the drafted prompt. Current session context is {percent}% full.',
+      'action.attach': 'Attach files or images',
+      'attach.remove': 'Remove attachment',
+      'attach.tooLarge': '{name} is larger than 4 MB and was skipped.',
+      'attach.tooMany': 'At most 6 attachments per message.',
+      'attach.unreadable': '{name} could not be read.',
       'action.regenerateBusy': 'Regenerating…',
       'rail.title': 'Ideas',
       'rail.show': 'Show ideas',
@@ -147,6 +156,11 @@ window.__ModuleLoader__.load({
       'note.dispatchedNew': '已在本工作区开启新会话 —— 原会话上下文已达 {percent}%。',
       'note.dispatchedNewPlain': '已在本工作区开启新会话。',
       'action.dispatchHintCtx': '发送草拟提示词。当前会话上下文已使用 {percent}%。',
+      'action.attach': '附加文件或图片',
+      'attach.remove': '移除附件',
+      'attach.tooLarge': '{name} 超过 4 MB，已跳过。',
+      'attach.tooMany': '每条消息最多 6 个附件。',
+      'attach.unreadable': '无法读取 {name}。',
       'action.regenerateBusy': '重新生成中…',
       'rail.title': '想法',
       'rail.show': '显示想法',
@@ -331,6 +345,19 @@ body[data-ds-dark-theme] .orch-msg[data-role="assistant"] .orch-bubble { border-
 .orch-chip:hover:not(:disabled) { background:var(--dsw-alias-interactive-bg-hover); border-color:var(--dsw-alias-border-l2); color:var(--dsw-alias-label-primary); }
 .orch-chip:active:not(:disabled) { background:var(--dsw-alias-interactive-bg-active); }
 .orch-chip:disabled { opacity:.55; cursor:default; }
+.orch-attach { display:flex; flex-wrap:wrap; align-items:center; gap:6px; padding:0 0 6px; }
+.orch-attach--bubble { padding:0 0 6px; }
+.orch-attach-chip { position:relative; display:inline-flex; align-items:center; gap:7px; min-width:0; max-width:100%; padding:4px 24px 4px 4px; border-radius:8px; border:1px solid var(--dsw-alias-border-l1); background:var(--dsw-alias-bg-layer-2); }
+.orch-attach-chip--compact { padding-right:6px; }
+.orch-attach-thumb { flex:0 0 auto; width:48px; height:48px; object-fit:cover; border-radius:6px; background:var(--dsw-alias-bg-layer-1); }
+.orch-attach-badge { flex:0 0 auto; display:inline-flex; align-items:center; justify-content:center; width:48px; height:48px; border-radius:6px; background:var(--dsw-alias-bg-layer-1); border:1px solid var(--dsw-alias-border-l1); color:var(--dsw-alias-label-secondary); font-size:10px; font-weight:600; letter-spacing:.04em; }
+.orch-attach-meta { display:flex; flex-direction:column; gap:1px; min-width:0; }
+.orch-attach-name { font-size:11px; color:var(--dsw-alias-label-primary); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:160px; }
+.orch-attach-size { font-size:10px; color:var(--dsw-alias-label-tertiary); }
+.orch-attach-remove { position:absolute; top:3px; right:3px; width:18px; height:18px; display:inline-flex; align-items:center; justify-content:center; padding:0; border:0; border-radius:50%; background:var(--dsw-alias-bg-overlay); color:var(--dsw-alias-label-secondary); cursor:pointer; }
+.orch-attach-remove:hover { background:var(--dsw-alias-interactive-bg-hover); color:var(--dsw-alias-label-primary); }
+.orch-attach-open { flex:0 0 auto; }
+.orch-composer[data-dragging="true"] { outline:1px dashed var(--dsw-alias-brand-primary); outline-offset:-4px; border-radius:10px; }
 .orch-composer { flex:0 0 auto; padding:8px 12px 10px; border-top:1px solid var(--dsw-alias-border-l1); display:flex; flex-direction:column; gap:6px; }
 .orch-util { display:flex; align-items:center; flex-wrap:wrap; row-gap:6px; gap:6px; min-width:0; }
 .orch-util-left { display:flex; align-items:center; flex-wrap:wrap; gap:6px; min-width:0; flex:1 1 auto; }
@@ -509,6 +536,109 @@ body[data-ds-dark-theme] .orch-msg[data-role="assistant"] .orch-bubble { border-
       }
     }
 
+    /**
+     * Encode bytes as base64 without blowing the argument limit on large files.
+     * @param bytes - binary payload.
+     * @returns the base64 string.
+     */
+    function bytesToBase64(bytes) {
+      let binary = ''
+      const chunk = 0x8000
+      for (let offset = 0; offset < bytes.length; offset += chunk) {
+        binary += String.fromCharCode.apply(null, bytes.subarray(offset, offset + chunk))
+      }
+      return globalThis.btoa(binary)
+    }
+
+    /**
+     * Read one picked, pasted, or dropped file into a queued attachment.
+     * @param file - browser File/Blob.
+     * @returns the queue item, or null when it is too large.
+     */
+    async function readAttachment(file) {
+      const buffer = await file.arrayBuffer()
+      const bytes = new Uint8Array(buffer)
+      const mimeType = typeof file.type === 'string' && file.type !== '' ? file.type : 'application/octet-stream'
+      const data = bytesToBase64(bytes)
+      const name = typeof file.name === 'string' && file.name !== '' ? file.name : 'attachment'
+      const isImage = /^image\//i.test(mimeType)
+      return {
+        id: `att_${makeId()}`,
+        name,
+        mimeType,
+        size: bytes.length,
+        data,
+        isImage,
+        ...(isImage ? { dataUrl: `data:${mimeType};base64,${data}` } : {}),
+      }
+    }
+
+    /**
+     * Human byte count for a chip label.
+     * @param bytes - size in bytes.
+     * @returns a short label.
+     */
+    function attachmentSize(bytes) {
+      const value = typeof bytes === 'number' && Number.isFinite(bytes) ? bytes : 0
+      if (value < 1024) return `${value} B`
+      if (value < 1024 * 1024) return `${(value / 1024).toFixed(1)} KB`
+      return `${(value / 1024 / 1024).toFixed(1)} MB`
+    }
+
+    /**
+     * The uppercase extension badge for a file chip.
+     * @param name - display filename.
+     * @returns at most four characters, or `FILE`.
+     */
+    function attachmentBadge(name) {
+      const lower = String(name ?? '').toLowerCase()
+      const dot = lower.lastIndexOf('.')
+      if (dot < 0 || dot === lower.length - 1) return 'FILE'
+      return lower.slice(dot + 1, dot + 5).toUpperCase()
+    }
+
+    /**
+     * The attachment fields the Host needs to forward file paths.
+     * @param attachment - stored or queued attachment.
+     * @returns metadata for the dispatch request.
+     */
+    function toDispatchAttachment(attachment) {
+      return {
+        name: attachment.name,
+        mimeType: attachment.mimeType,
+        size: attachment.size,
+        ...(typeof attachment.path === 'string' ? { path: attachment.path } : {}),
+      }
+    }
+
+    /**
+     * One attachment chip: an image thumbnail or an extension badge.
+     * @param props - the attachment, copy namespace, and the optional remove handler.
+     */
+    function AttachmentChip(props) {
+      const { attachment, translate, onRemove, compact } = props
+      const label = `${attachment.name} · ${attachmentSize(attachment.size)}`
+      return h('div', {
+        className: compact === true ? 'orch-attach-chip orch-attach-chip--compact' : 'orch-attach-chip',
+        title: label,
+      },
+      attachment.isImage && attachment.dataUrl
+        ? h('img', { className: 'orch-attach-thumb', src: attachment.dataUrl, alt: '' })
+        : h('span', { className: 'orch-attach-badge' }, attachmentBadge(attachment.name)),
+      h('span', { className: 'orch-attach-meta' },
+        h('span', { className: 'orch-attach-name' }, attachment.name),
+        h('span', { className: 'orch-attach-size' }, attachmentSize(attachment.size))),
+      onRemove === undefined
+        ? null
+        : h('button', {
+          type: 'button',
+          className: 'orch-attach-remove',
+          title: translate('attach.remove'),
+          'aria-label': translate('attach.remove'),
+          onClick: () => onRemove(attachment.id),
+        }, h(MiniIcon, { name: 'close', size: 10 })))
+    }
+
     /** A 14px chevron. */
     function Chevron() {
       return h('svg', { width: 12, height: 12, viewBox: '0 0 16 16', 'aria-hidden': true },
@@ -624,9 +754,18 @@ body[data-ds-dark-theme] .orch-msg[data-role="assistant"] .orch-bubble { border-
       const {
         message, translate, onDispatch, onCopy, onCopyBlock, copiedBlockKey,
         dispatching, dispatched, copied, canDispatch, isLastAssistant, onRegenerate, regenerating,
-        dispatchTitle,
+        dispatchTitle, handoffAttachments,
       } = props
       return h('div', { className: 'orch-msg', 'data-role': message.role },
+        Array.isArray(message.attachments) && message.attachments.length > 0
+          ? h('div', { className: 'orch-attach orch-attach--bubble' },
+            message.attachments.map(attachment => h(AttachmentChip, {
+              key: attachment.id ?? attachment.path ?? attachment.name,
+              attachment,
+              translate,
+              compact: true,
+            })))
+          : null,
         h('div', { className: 'orch-bubble', 'data-streaming': 'false' }, renderBody(message.text, {
           messageId: message.id,
           copiedKey: copiedBlockKey,
@@ -658,7 +797,7 @@ body[data-ds-dark-theme] .orch-msg[data-role="assistant"] .orch-bubble { border-
               'aria-label': translate('action.dispatch'),
               'aria-busy': dispatching ? 'true' : undefined,
               disabled: dispatching,
-              onClick: () => onDispatch(message.id, message.text),
+              onClick: () => onDispatch(message.id, message.text, handoffAttachments),
             },
             h(MiniIcon, { name: dispatched ? 'check' : 'arrow', size: 14 }))
             : null,
@@ -707,9 +846,12 @@ body[data-ds-dark-theme] .orch-msg[data-role="assistant"] .orch-bubble { border-
       const [promoteMenu, setPromoteMenu] = useState(false)
       const [overflowMenu, setOverflowMenu] = useState(false)
       const [modelMenu, setModelMenu] = useState(false)
+      const [attachmentQueue, setAttachmentQueue] = useState([])
+      const [dragging, setDragging] = useState(false)
       const [projectForm, setProjectForm] = useState(null)
       const [creatingProject, setCreatingProject] = useState(false)
       const abortRef = useRef(null)
+      const fileRef = useRef(null)
       const modelRef = useRef(null)
       const rootRef = useRef(null)
       const scrollRef = useRef(null)
@@ -726,6 +868,38 @@ body[data-ds-dark-theme] .orch-msg[data-role="assistant"] .orch-bubble { border-
       const ideaThreads = boot?.ideaThreads ?? []
       const workspaceThread = boot?.workspaceThread ?? null
       const models = boot?.models ?? []
+
+      /**
+       * Add picked, pasted, or dropped files to the queue.
+       * @param files - iterable of browser Files.
+       */
+      const queueFiles = useCallback(async (files) => {
+        const list = Array.from(files ?? []).filter(Boolean)
+        if (list.length === 0) return
+        const queued = []
+        const problems = []
+        for (const file of list.slice(0, MAX_ATTACHMENTS)) {
+          if (typeof file.size === 'number' && file.size > MAX_ATTACHMENT_BYTES) {
+            problems.push(translate('attach.tooLarge', { name: file.name ?? 'file' }))
+            continue
+          }
+          try {
+            queued.push(await readAttachment(file))
+          } catch {
+            problems.push(translate('attach.unreadable', { name: file.name ?? 'file' }))
+          }
+        }
+        if (queued.length > 0) {
+          setAttachmentQueue(current => [...current, ...queued].slice(-MAX_ATTACHMENTS))
+        }
+        if (list.length > MAX_ATTACHMENTS) problems.push(translate('attach.tooMany'))
+        if (problems.length > 0) setError(problems.join(' '))
+      }, [translate])
+
+      /** Remove one queued attachment. */
+      const removeAttachment = useCallback((id) => {
+        setAttachmentQueue(current => current.filter(item => item.id !== id))
+      }, [])
 
       /**
        * Opening the tab in a workspace records it as open there.
@@ -950,6 +1124,7 @@ body[data-ds-dark-theme] .orch-msg[data-role="assistant"] .orch-bubble { border-
             onAccepted: (frame) => {
               if (keep(frame) === false) return
               setThread(current => (current !== null && current.id === sentThreadId ? frame.thread : current))
+              if (options.clearAttachments === true) setAttachmentQueue([])
             },
             onDelta: (chunk) => setLive(current => current + chunk),
             onTool: (frame) => setActivity(typeof frame.label === 'string' && frame.label !== '' ? frame.label : frame.name),
@@ -1003,12 +1178,26 @@ body[data-ds-dark-theme] .orch-msg[data-role="assistant"] .orch-bubble { border-
           return
         }
         const text = String(rawText ?? '').trim()
-        if (text === '') return
+        if (text === '' && attachmentQueue.length === 0) return
         if (options.clearDraft !== false) setDraft('')
-        await runTurn({ op: 'send', threadId: thread.id, text, sessionId, activeSessionId: getActiveSessionId?.() }, {
+        const outgoing = attachmentQueue.map(item => ({
+          name: item.name,
+          mimeType: item.mimeType,
+          size: item.size,
+          data: item.data,
+        }))
+        await runTurn({
+          op: 'send',
+          threadId: thread.id,
+          text: text === '' ? 'See the attached files.' : text,
+          sessionId,
+          activeSessionId: getActiveSessionId?.(),
+          ...(outgoing.length > 0 ? { attachments: outgoing } : {}),
+        }, {
           sentThreadId: thread.id,
           text,
           restoreDraft: options.restoreDraft !== false,
+          clearAttachments: outgoing.length > 0,
         })
       }, [getActiveSessionId, runTurn, sessionId, streaming, thread, translate])
 
@@ -1241,7 +1430,7 @@ body[data-ds-dark-theme] .orch-msg[data-role="assistant"] .orch-bubble { border-
        * needs a fresh context window; a drafted prompt block is sent alone, so
        * the worker receives the instruction without the surrounding commentary.
        */
-      const onDispatch = useCallback(async (messageId, text) => {
+      const onDispatch = useCallback(async (messageId, text, attachments) => {
         if (sessionId === undefined || sessionId === '' || dispatchingId !== '') return
         setDispatchingId(messageId)
         setError('')
@@ -1252,6 +1441,9 @@ body[data-ds-dark-theme] .orch-msg[data-role="assistant"] .orch-bubble { border-
             sessionId,
             activeSessionId: getActiveSessionId?.(),
             text: draftedPrompt(text),
+            ...(Array.isArray(attachments) && attachments.length > 0
+              ? { attachments: attachments.map(toDispatchAttachment) }
+              : {}),
           })
           if (data.ok === false) throw new Error(data.error ?? 'the prompt was not accepted')
           setDispatchedId(messageId)
@@ -1285,6 +1477,12 @@ body[data-ds-dark-theme] .orch-msg[data-role="assistant"] .orch-bubble { border-
       const canSend = hasSelection && streaming === false && loading === false
       const lastAssistantId = [...messages].reverse().find(message => message.role === 'assistant')?.id
       const contextPercent = typeof boot?.sessionContext?.percent === 'number' ? boot.sessionContext.percent : null
+      // The handoff forwards the files the user attached for the work being
+      // discussed, which belong to the latest user message rather than to the
+      // assistant reply the button sits under.
+      const handoffAttachments = [...messages].reverse()
+        .find(message => message.role === 'user' && Array.isArray(message.attachments) && message.attachments.length > 0)
+        ?.attachments ?? []
       const dispatchTitle = contextPercent === null
         ? translate('action.dispatchHint')
         : translate('action.dispatchHintCtx', { percent: contextPercent })
@@ -1610,6 +1808,7 @@ body[data-ds-dark-theme] .orch-msg[data-role="assistant"] .orch-bubble { border-
               dispatching: dispatchingId === message.id,
               dispatched: dispatchedId === message.id,
               dispatchTitle,
+              handoffAttachments,
               onCopy,
               onCopyBlock,
               onDispatch,
@@ -1701,7 +1900,45 @@ body[data-ds-dark-theme] .orch-msg[data-role="assistant"] .orch-bubble { border-
         ? translate('footer.context', { percent: contextPercent })
         : null
 
+      /** Read picked files and reset the input so the same file can be re-picked. */
+      const onFilesPicked = (event) => {
+        const files = event?.target?.files
+        void queueFiles(files)
+        if (event?.target !== undefined) event.target.value = ''
+      }
+
+      const attachmentStrip = attachmentQueue.length === 0
+        ? null
+        : h('div', { className: 'orch-attach', role: 'list', 'aria-label': translate('action.attach') },
+          attachmentQueue.map(item => h(AttachmentChip, {
+            key: item.id,
+            attachment: item,
+            translate,
+            onRemove: removeAttachment,
+          })))
+
+      const attachButton = h('button', {
+        type: 'button',
+        className: 'orch-icon-btn orch-attach-open',
+        title: translate('action.attach'),
+        'aria-label': translate('action.attach'),
+        disabled: thread === null,
+        onClick: () => fileRef.current?.click(),
+      }, h(MiniIcon, { name: 'plus', size: 14 }))
+
+      const fileInput = h('input', {
+        ref: fileRef,
+        type: 'file',
+        multiple: true,
+        tabIndex: -1,
+        'aria-hidden': 'true',
+        style: { display: 'none' },
+        onChange: onFilesPicked,
+      })
+
       const composerFooter = h('div', { className: 'orch-foot' },
+        attachButton,
+        fileInput,
         h('span', { className: 'orch-foot-context', title: boot?.workspace?.path ?? '' },
           h('span', { className: 'orch-foot-dot', 'data-mode': ui.mode }),
           footerIndicator,
@@ -1729,9 +1966,30 @@ body[data-ds-dark-theme] .orch-msg[data-role="assistant"] .orch-bubble { border-
               onClick: onSend,
             }, translate('action.send'))))
 
-      const composer = h('div', { className: 'orch-composer' },
+      const composer = h('div', {
+        className: 'orch-composer',
+        'data-dragging': dragging ? 'true' : 'false',
+        onDragOver: (event) => {
+          if (event?.dataTransfer === undefined) return
+          event.preventDefault()
+          setDragging(true)
+        },
+        onDragLeave: () => setDragging(false),
+        onDrop: (event) => {
+          event?.preventDefault?.()
+          setDragging(false)
+          if (event?.dataTransfer?.files !== undefined) void queueFiles(event.dataTransfer.files)
+        },
+        onPaste: (event) => {
+          const files = event?.clipboardData?.files
+          if (files === undefined || files.length === 0) return
+          event.preventDefault()
+          void queueFiles(files)
+        },
+      },
         status,
         utilityBar,
+        attachmentStrip,
         h('textarea', {
           className: 'orch-input',
           value: draft,
