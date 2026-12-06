@@ -26,10 +26,18 @@ const ROUTE_PATH = '/orchestrator'
 const STORE_VERSION = 1
 /** Largest request body accepted, in bytes. */
 const MAX_BODY_BYTES = 32_000_000
-/** Cap on a single stored message's length. */
+/** Cap on a single stored user message's length. */
 const MAX_MESSAGE_CHARS = 24_000
+/** Smallest output budget an Orchestrator turn will request. */
+const MIN_OUTPUT_TOKENS = 8_192
+/** Default output budget for one Orchestrator reply. */
+const DEFAULT_MAX_OUTPUT_TOKENS = 16_384
+/** Automatic continuations after a max-output-token stop. */
+const MAX_LENGTH_CONTINUATIONS = 3
+/** The silent instruction appended after a truncated answer. */
+const LENGTH_CONTINUATION_NUDGE = 'Continue seamlessly from the exact word where you stopped—do not repeat earlier sections.'
 /** Defaults merged under the bundle row's `config`. */
-const DEFAULT_CONFIG = { maxTokens: 1600, historyLimit: 30, contextThreshold: 70 }
+const DEFAULT_CONFIG = { maxTokens: DEFAULT_MAX_OUTPUT_TOKENS, historyLimit: 30, contextThreshold: 70 }
 
 /** Read-only subcommands of `git` the native inspection tool accepts. */
 const GIT_COMMANDS = ['status', 'diff', 'log', 'show', 'rev-parse', 'ls-files']
@@ -144,7 +152,7 @@ async function respond(ctx, log, store, running, config, req, res) {
         ideaThreads: listIdeaThreads(store),
         models: await modelCatalog(services.llm),
         defaults: defaultSelection(services),
-        limits: { maxTokens: config.maxTokens, historyLimit: config.historyLimit },
+        limits: { maxTokens: outputTokenBudget(config), historyLimit: config.historyLimit },
         paths: { projectsRoot: defaultProjectsRoot() },
         workspaceOpen: workspace === undefined ? false : store.isWorkspaceOpen(workspace.path),
         sessionContext: contextUsage(services, body.sessionId ?? body.activeSessionId),
@@ -621,6 +629,49 @@ async function streamReply(ctx, log, store, running, config, services, thread, b
     })
   }
   res.end()
+}
+
+/**
+ * Effective output token budget for one Orchestrator reply.
+ * @param config - resolved plugin config.
+ * @returns at least `MIN_OUTPUT_TOKENS`, defaulting to the ample ceiling.
+ */
+function outputTokenBudget(config) {
+  return Math.max(MIN_OUTPUT_TOKENS, Number(config?.maxTokens) || DEFAULT_MAX_OUTPUT_TOKENS)
+}
+
+/**
+ * Whether a finish reason means the provider exhausted the output budget.
+ * DSH normalizes `length` to `max-tokens`; accept the raw spellings too.
+ * @param finish - terminal finish reason.
+ * @returns whether the response was cut by the output limit.
+ */
+function isOutputLimitFinish(finish) {
+  const kind = typeof finish?.kind === 'string' ? finish.kind : ''
+  return kind === 'max-tokens' || kind === 'max_tokens' || kind === 'length'
+}
+
+/**
+ * Join assistant text across an output-token stop without a paragraph break.
+ * @param before - text already delivered.
+ * @param after - continuation text.
+ * @returns the seamlessly stitched text.
+ */
+function stitchText(before, after) {
+  const left = String(before ?? '')
+  const right = String(after ?? '')
+  if (left === '') return right
+  if (right === '') return left
+  // A model that repeats the tail despite the nudge must not duplicate it.
+  const overlapLimit = Math.min(left.length, right.length, 200)
+  for (let length = overlapLimit; length >= 12; length -= 1) {
+    if (left.slice(-length) === right.slice(0, length)) return left + right.slice(length)
+  }
+  if (/\s$/.test(left) || /^\s/.test(right)) return left + right
+  // A complete sentence followed by a new one needs a space; a mid-word cut
+  // must concatenate exactly.
+  if (/[.!?;:,]$/.test(left) && /^[A-Za-z0-9]/.test(right)) return `${left} ${right}`
+  return left + right
 }
 
 /* ---------------------------------------------------------------- models -- */
@@ -1520,11 +1571,18 @@ async function runOrchestratorTurn(input) {
       )
     }
   }
-  const maxTokens = Math.max(256, Number(config.maxTokens) || DEFAULT_CONFIG.maxTokens)
+  const maxTokens = outputTokenBudget(config)
   let text = ''
   // Text from the latest round that produced no tool call. It is the answer the
   // model actually delivered, without earlier tool-round narration.
   let finalText = ''
+  // Text assembled across output-token stops. It is stitched without a paragraph
+  // separator because the model was cut mid-sentence.
+  let lengthText = ''
+  let lengthContinuations = 0
+  // The round after an output-token stop must continue the exact word, not start
+  // a new paragraph.
+  let seamlessNextRound = false
   let failure
   let toolCalls = 0
   let continuations = 0
@@ -1538,6 +1596,8 @@ async function runOrchestratorTurn(input) {
 
   while (round < roundsBudget) {
     round += 1
+    const seamless = seamlessNextRound
+    seamlessNextRound = false
     let roundText = ''
     const calls = []
     let finish
@@ -1560,7 +1620,11 @@ async function runOrchestratorTurn(input) {
         // A new round starts a new paragraph. Without this separator, a round
         // that ends on '.' and a next round that starts on a path glue together
         // as "instructions).PROJECT_STATE.md".
-        if (roundText === '' && text !== '' && /\s$/.test(text) === false && /^\s/.test(chunk.text) === false) {
+        if (seamless === false
+          && roundText === ''
+          && text !== ''
+          && /\s$/.test(text) === false
+          && /^\s/.test(chunk.text) === false) {
           text += '\n\n'
           emit({ type: 'delta', text: '\n\n' })
         }
@@ -1579,6 +1643,23 @@ async function runOrchestratorTurn(input) {
     if (roundFailure !== undefined) {
       failure = roundFailure
       break
+    }
+    if (isOutputLimitFinish(finish) && calls.length === 0 && lengthContinuations < MAX_LENGTH_CONTINUATIONS) {
+      // The output budget ran out mid-sentence. Keep the fragment, ask for a
+      // seamless continuation, and let the next round append directly to it.
+      lengthContinuations += 1
+      roundsBudget += 1
+      lengthText = stitchText(lengthText, roundText)
+      seamlessNextRound = true
+      if (roundText.trim() !== '') {
+        working.push({
+          role: 'assistant',
+          source: assistantSource(undefined, thread, selection),
+          content: [{ type: 'text', text: roundText }],
+        })
+      }
+      working.push({ role: 'user', content: [{ type: 'text', text: LENGTH_CONTINUATION_NUDGE }] })
+      continue
     }
     if (calls.length === 0) {
       // Remember the latest no-tool delivery; a continuation overwrites it when
@@ -1653,14 +1734,20 @@ async function runOrchestratorTurn(input) {
   }
 
   // Prefer the last no-tool round: it is the delivered answer, and it naturally
-  // drops tool-round narration. Fall back to the accumulated stream when the
-  // model never delivered an answer (round cap or retries exhausted).
-  let answer = finalText.trim() !== '' && looksLikePreamble(finalText) === false
-    ? finalText.trim()
-    : text
-  if (answer === text && stripPrefixLength > 0) {
-    const candidate = text.slice(stripPrefixLength).trimStart()
-    if (candidate.trim() !== '' && looksLikePreamble(candidate) === false) answer = candidate
+  // drops tool-round narration. Stitch it onto any output-token fragments so a
+  // continued answer reads as one message. Fall back to the accumulated stream
+  // when the model never delivered an answer (round cap or retries exhausted).
+  let answer
+  if (finalText.trim() !== '' && looksLikePreamble(finalText) === false) {
+    answer = stitchText(lengthText, finalText)
+  } else if (lengthText.trim() !== '') {
+    answer = lengthText
+  } else {
+    answer = text
+    if (stripPrefixLength > 0) {
+      const candidate = text.slice(stripPrefixLength).trimStart()
+      if (candidate.trim() !== '' && looksLikePreamble(candidate) === false) answer = candidate
+    }
   }
   return { text: answer, failure, toolCalls, continuations }
 }

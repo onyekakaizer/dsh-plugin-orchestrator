@@ -2,5 +2,5 @@
     - id: orchestrator
       name: dsh-plugin-orchestrator
       config:
-        maxTokens: 1600
+        maxTokens: 16384
         historyLimit: 30

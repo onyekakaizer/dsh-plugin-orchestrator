@@ -187,6 +187,9 @@ The composer accepts any file, not only images:
   switching models); the replaced answer is dropped from the transcript.
 - **Project & session status** above the composer sends one read-only inspection prompt that
   checks git state, recent commits, structure and active sessions.
+- **Long replies stay whole.** A turn requests a 16,384-token output budget (never below 8,192).
+  A response cut by `max-tokens` or `length` is continued silently up to three times and stitched
+  at the exact character, so the stored answer and the transcript show the complete sentence.
 - A circular spinner in the status strip stays visible while a turn streams or executes tools,
   and disappears as soon as the turn lands or Stop is pressed.
 
@@ -226,11 +229,11 @@ any right-Sidebar pane.
 
 ## Inspection limits
 
-A turn runs at most sixteen model rounds (plus up to three automatic preamble continuations)
-and twenty-four tool calls, and each tool result reaches the model truncated to 9,000
-characters. `read` opens files up to 2 MB and returns 2,000 lines by default (5,000 at
-most); `glob` returns 400 paths; `grep` returns 200 matches, scans files up to 512 KB, and
-skips binary files.
+A turn runs at most sixteen model rounds, plus up to three automatic preamble continuations and
+three output-length continuations, and twenty-four tool calls. Each tool result reaches the
+model truncated to 9,000 characters. `read` opens files up to 2 MB and returns 2,000 lines by
+default (5,000 at most); `glob` returns 400 paths; `grep` returns 200 matches, scans files up
+to 512 KB, and skips binary files.
 A directory walk visits at most 40,000 entries and 14 levels. The Orchestrator can read the
 workspace but cannot read outside it, and it never runs a shell.
 
@@ -260,7 +263,7 @@ The bundle row in `cordis.patch.yml` accepts:
 - id: orchestrator
   name: dsh-plugin-orchestrator
   config:
-    maxTokens: 1600      # output cap per orchestrator reply
+    maxTokens: 16384     # output budget per orchestrator reply (floor 8192)
     historyLimit: 30     # transcript messages sent with a request
 ```
 

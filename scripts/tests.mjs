@@ -11,8 +11,9 @@
  *    the shared tool/turn loop: onboarding's tool-first prompt, automatic
  *    continuation of preamble-only stops on onboarding and typed turns (including
  *    mid-turn narration after a tool round), the raised round budget, clean
- *    cross-round text joining, the tool result round-trip, and the cases that must
- *    not continue.
+ *    cross-round text joining, seamless stitching of `length`/`max-tokens`
+ *    continuations, long-answer preservation, the tool result round-trip, and the
+ *    cases that must not continue.
  * 2. **Client controller** — the real `client.js` is loaded through a
  *    `window.__ModuleLoader__` stub and `apply()` is run against a fake sidebar
  *    controller. No React render happens; this tests the watcher that restores
@@ -941,6 +942,89 @@ try {
     const done = frames.find(frame => frame.type === 'done')
     assert(done !== undefined, `the long tool loop failed: ${JSON.stringify(frames.at(-1))}`)
     assert(done.thread.messages.at(-1).text === longAnswer, 'the long tool loop did not finish with its answer')
+    process.env.DSH_HOME = onboardHome
+  })
+
+  await test('a length-truncated answer auto-continues and stitches seamlessly', async () => {
+    const lengthRequests = []
+    const lengthHome = join(home, 'length-store')
+    await mkdir(lengthHome, { recursive: true })
+    process.env.DSH_HOME = lengthHome
+    const firstPart = 'The report begins. The worker session is named "Four UI fixes in'
+    const secondPart = ' progress — the state is active. Additional detail: the task list includes'
+    const thirdPart = ' four items.'
+    const expected = 'The report begins. The worker session is named "Four UI fixes in progress — the state is active. Additional detail: the task list includes four items.'
+    const nudge = 'Continue seamlessly from the exact word where you stopped—do not repeat earlier sections.'
+    const lengthLlm = {
+      listProviders: () => [{ id: 'demo', name: 'Demo' }],
+      listModels: async () => [{ id: 'demo-1', name: 'Demo One' }],
+      stream: async function* (options) {
+        lengthRequests.push({
+          maxTokens: options.maxTokens,
+          lastUser: [...(options.messages ?? [])]
+            .reverse()
+            .find(message => message.role === 'user')
+            ?.content?.find(block => block.type === 'text')?.text ?? '',
+        })
+        if (lengthRequests.length === 1) {
+          yield { type: 'text-delta', index: 0, text: firstPart }
+          yield { type: 'finish', reason: { kind: 'max-tokens' } }
+          return
+        }
+        if (lengthRequests.length === 2) {
+          yield { type: 'text-delta', index: 0, text: secondPart }
+          yield { type: 'finish', reason: { kind: 'length' } }
+          return
+        }
+        yield { type: 'text-delta', index: 0, text: thirdPart }
+        yield { type: 'finish', reason: { kind: 'stop' } }
+      },
+    }
+    const lengthHost = await mountHost(services, { cacheBust: '?length=1', llm: lengthLlm })
+    const booted = await lengthHost.post({ op: 'bootstrap', sessionId: 'session-a1' })
+    const lengthThread = booted.json.workspaceThread.id
+    const { frames } = await lengthHost.post({
+      op: 'send',
+      threadId: lengthThread,
+      text: 'Report the full project state.',
+      sessionId: 'session-a1',
+    })
+
+    assert(lengthRequests.length === 3, `expected two continuations and an answer, saw ${lengthRequests.length} requests`)
+    assert(lengthRequests.every(request => request.maxTokens >= 8192), 'the output token budget stayed restrictive')
+    assert(lengthRequests[1].lastUser.includes(nudge), 'the first length continuation received no seamless nudge')
+    assert(lengthRequests[2].lastUser.includes(nudge), 'the second length continuation received no seamless nudge')
+    const streamed = frames.filter(frame => frame.type === 'delta').map(frame => frame.text ?? '').join('')
+    assert(streamed === expected, `live text was not stitched seamlessly: ${JSON.stringify(streamed)}`)
+    const done = frames.find(frame => frame.type === 'done')
+    assert(done !== undefined, `the length-continued turn failed: ${JSON.stringify(frames.at(-1))}`)
+    assert(done.message.text === expected, `the stored answer was not stitched: ${done.message.text}`)
+    assert(done.message.interrupted === undefined, 'a completed length continuation was marked interrupted')
+    assert(frames.every(frame => frame.type !== 'retry'), 'a length continuation emitted a visible retry frame')
+    process.env.DSH_HOME = onboardHome
+  })
+
+  await test('a long assistant answer is stored without character truncation', async () => {
+    const longHome = join(home, 'long-answer-store')
+    await mkdir(longHome, { recursive: true })
+    process.env.DSH_HOME = longHome
+    const longText = 'A complete report line.\n'.repeat(1500)
+    const longLlm = {
+      listProviders: () => [{ id: 'demo', name: 'Demo' }],
+      listModels: async () => [{ id: 'demo-1', name: 'Demo One' }],
+      stream: async function* () {
+        yield { type: 'text-delta', index: 0, text: longText }
+        yield { type: 'finish', reason: { kind: 'stop' } }
+      },
+    }
+    const longHost = await mountHost(services, { cacheBust: '?longanswer=1', llm: longLlm })
+    const booted = await longHost.post({ op: 'bootstrap', sessionId: 'session-a1' })
+    const longThread = booted.json.workspaceThread.id
+    const { frames } = await longHost.post({ op: 'send', threadId: longThread, text: 'Give me everything.', sessionId: 'session-a1' })
+    const done = frames.find(frame => frame.type === 'done')
+    assert(done !== undefined, `the long answer turn failed: ${JSON.stringify(frames.at(-1))}`)
+    assert(done.message.text.length === longText.length, `the answer was truncated to ${done.message.text.length} chars`)
+    assert(done.message.text === longText, 'the stored answer differs from the model output')
     process.env.DSH_HOME = onboardHome
   })
 } finally {
