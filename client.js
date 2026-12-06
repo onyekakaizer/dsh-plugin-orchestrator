@@ -118,6 +118,8 @@ window.__ModuleLoader__.load({
       'action.stop': 'Stop',
       'action.copy': 'Copy',
       'action.copyCode': 'Copy code',
+      'code.block': 'Code block',
+      'code.prompt': 'Prompt',
       'action.dispatchHint': 'Sends the drafted prompt block, or the whole reply when there is none',
       'action.copied': 'Copied!',
       'action.dispatch': 'Send to left session',
@@ -213,6 +215,8 @@ window.__ModuleLoader__.load({
       'action.stop': '停止',
       'action.copy': '复制',
       'action.copyCode': '复制代码',
+      'code.block': '代码块',
+      'code.prompt': '提示词',
       'action.dispatchHint': '优先发送代码块中的草拟提示词，没有代码块时发送整条回复',
       'action.copied': '已复制！',
       'action.dispatch': '发送到左侧会话',
@@ -298,17 +302,19 @@ window.__ModuleLoader__.load({
 .orch-msg[data-role="assistant"] .orch-bubble { align-self:flex-start; margin-right:auto; max-width:88%; background:var(--dsw-alias-bg-layer-1); border:1px solid var(--dsw-alias-border-l1); border-bottom-left-radius:5px; }
 body[data-ds-dark-theme] .orch-msg[data-role="assistant"] .orch-bubble { border-color:var(--dsw-alias-border-l2-darkmode-thin); }
 .orch-text { display:block; }
-.orch-code { position:relative; margin:8px 0 0; }
+.orch-code { margin:8px 0 0; border:1px solid var(--dsw-alias-border-l1); border-radius:10px; overflow:hidden; background:var(--dsw-alias-markdown-code-block); }
 .orch-code:first-child { margin-top:0; }
-.orch-code pre { margin:0; padding:8px 34px 8px 10px; border-radius:8px; max-width:100%; overflow-x:auto; white-space:pre; background:var(--dsw-alias-markdown-code-block); border:1px solid var(--dsw-alias-border-l1); font-family:var(--dsh-font-family-code, ui-monospace, SFMono-Regular, Menlo, monospace); font-size:var(--dsh-code-font-size, 11px); line-height:1.55; }
-.orch-code pre code { font:inherit; color:inherit; background:transparent; padding:0; }
-.orch-code-copy { position:absolute; top:6px; right:6px; width:24px; height:24px; display:inline-flex; align-items:center; justify-content:center; padding:0; border-radius:6px; cursor:pointer; border:1px solid var(--dsw-alias-border-l1); background:var(--dsw-alias-bg-layer-2); color:var(--dsw-alias-label-secondary); opacity:0; transition:opacity .12s ease, background .12s ease, color .12s ease; }
-.orch-code:hover .orch-code-copy, .orch-code:focus-within .orch-code-copy, .orch-code-copy:focus-visible { opacity:1; }
+.orch-code-head { display:flex; align-items:center; gap:8px; padding:4px 6px 4px 10px; border-bottom:1px solid var(--dsw-alias-border-l1); background:var(--dsw-alias-bg-layer-2); }
+.orch-code-lang { flex:1 1 auto; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-family:var(--dsh-font-family-code, ui-monospace, SFMono-Regular, Menlo, monospace); font-size:10px; font-weight:600; letter-spacing:.06em; text-transform:uppercase; color:var(--dsw-alias-label-tertiary); }
+.orch-code-copy { appearance:none; flex:0 0 auto; display:inline-flex; align-items:center; gap:4px; padding:3px 7px; border-radius:6px; border:1px solid transparent; background:transparent; color:var(--dsw-alias-label-secondary); font:inherit; font-size:10px; line-height:1; cursor:pointer; transition:background .12s ease, color .12s ease; }
 .orch-code-copy:hover { background:var(--dsw-alias-interactive-bg-hover); color:var(--dsw-alias-label-primary); }
 .orch-code-copy:active { background:var(--dsw-alias-interactive-bg-active); }
 .orch-code-copy:focus-visible { outline:2px solid var(--dsw-alias-brand-primary); outline-offset:1px; }
-.orch-code-copy[data-state="done"] { opacity:1; border-color:var(--dsw-alias-state-success-primary); color:var(--dsw-alias-state-success-primary); }
-@media (hover: none), (pointer: coarse) { .orch-code-copy { opacity:1; } }
+.orch-code-copy[data-state="done"] { color:var(--dsw-alias-state-success-primary); }
+.orch-code pre { margin:0; padding:10px 12px; max-width:100%; max-height:360px; overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere; word-break:break-word; background:transparent; border:0; font-family:var(--dsh-font-family-code, ui-monospace, SFMono-Regular, Menlo, monospace); font-size:var(--dsh-code-font-size, 11px); line-height:1.55; }
+.orch-code pre code { font:inherit; color:inherit; background:transparent; padding:0; }
+body[data-ds-dark-theme] .orch-code { border-color:var(--dsw-alias-border-l2-darkmode-thin); }
+body[data-ds-dark-theme] .orch-code-head { border-bottom-color:var(--dsw-alias-border-l2-darkmode-thin); }
 @media (prefers-reduced-motion: reduce) { .orch-code-copy { transition:none; } }
 .orch-bubble[data-streaming="true"]::after { content:''; display:inline-block; width:6px; height:13px; margin-left:2px; vertical-align:-2px; background:var(--dsw-alias-brand-primary); animation:orch-blink 1s steps(2,start) infinite; }
 @keyframes orch-blink { 0%,50% { opacity:1 } 50.01%,100% { opacity:0 } }
@@ -710,7 +716,22 @@ body[data-ds-dark-theme] .orch-msg[data-role="assistant"] .orch-bubble { border-
         const code = match[2].replace(/\n$/, '')
         const blockKey = `${options.messageId}#${index}`
         const copiedBlock = options.copiedKey === blockKey
-        children.push(h('div', { key: `c${index++}`, className: 'orch-code' },
+        const language = match[1].trim()
+        const normalized = language.toLowerCase()
+        const label = language === ''
+          ? options.translate('code.block')
+          : normalized === 'text' || normalized === 'markdown' || normalized === 'md' || normalized === 'prompt'
+            ? options.translate('code.prompt')
+            : language
+        const copyLabel = copiedBlock ? options.translate('action.copied') : options.translate('action.copy')
+        children.push(h('div', {
+          key: `c${index++}`,
+          className: 'orch-code',
+          role: 'group',
+          'aria-label': label,
+        },
+        h('div', { className: 'orch-code-head' },
+          h('span', { className: 'orch-code-lang', title: language === '' ? label : language }, label),
           h('button', {
             type: 'button',
             className: 'orch-code-copy',
@@ -718,8 +739,10 @@ body[data-ds-dark-theme] .orch-msg[data-role="assistant"] .orch-bubble { border-
             title: copiedBlock ? options.translate('action.copied') : options.translate('action.copyCode'),
             'aria-label': copiedBlock ? options.translate('action.copied') : options.translate('action.copyCode'),
             onClick: () => options.onCopy(blockKey, code),
-          }, h(MiniIcon, { name: copiedBlock ? 'check' : 'copy' })),
-          h('pre', { 'data-language': match[1].trim() || undefined }, h('code', null, code))))
+          },
+          h(MiniIcon, { name: copiedBlock ? 'check' : 'copy', size: 12 }),
+          h('span', { className: 'orch-code-copy-label', 'aria-live': 'polite' }, copyLabel))),
+        h('pre', { 'data-language': language === '' ? undefined : language }, h('code', null, code))))
         cursor = match.index + match[0].length
       }
       const tail = text.slice(cursor)

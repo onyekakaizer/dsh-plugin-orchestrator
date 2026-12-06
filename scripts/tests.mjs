@@ -715,6 +715,12 @@ try {
     assert(typedRequests.every(request => request.tools.includes('read')), 'a typed model round lost the read tool')
     assert(typedRequests.every(request => request.tools.includes('grep')), 'a typed model round lost the grep tool')
     assert(typedRequests[0].system.includes('ONBOARDING TURN') === false, 'a typed turn was prompted as onboarding')
+    assert(/HANDOFF PROMPT FORMAT/.test(typedRequests[0].system), 'the system prompt carries no handoff formatting rule')
+    assert(/fenced code block/i.test(typedRequests[0].system), 'the system prompt does not require a fenced handoff block')
+    assert(typedRequests[0].system.includes('```text') && typedRequests[0].system.includes('```markdown'),
+      'the system prompt does not name the accepted fence languages')
+    assert(/do not split it into several fences/i.test(typedRequests[0].system),
+      'the system prompt permits splitting a handoff prompt across fences')
     assert(typedRequests[2].hasToolResult === true, 'tool results were not fed back to the model')
     assert(
       typedRequests[1].lastUser.includes('Proceed immediately—call the read/search tools now to inspect those sections and complete the full response.'),
@@ -1143,9 +1149,11 @@ async function mountClient(options = {}) {
       provider: 'demo',
       model: 'demo-1',
       summary: '',
-      messages: options.empty === true
-        ? []
-        : [{ id: 'm1', role: 'assistant', text: 'Ready.', at: 1, provider: 'demo', model: 'demo-1' }],
+      messages: Array.isArray(options.messages)
+        ? options.messages
+        : options.empty === true
+          ? []
+          : [{ id: 'm1', role: 'assistant', text: 'Ready.', at: 1, provider: 'demo', model: 'demo-1' }],
     },
   }
   globalThis.fetch = async (_url, init) => {
@@ -1602,6 +1610,80 @@ await test('a fresh workspace thread starts its onboarding turn automatically', 
   assert(request.sessionId === 'session-1', 'onboarding lost the on-screen session id')
   const done = findAllIn(emptyClient.tree(), node => node.props?.className === 'orch-msg')
   assert(done.length >= 1, 'the onboarding answer never rendered')
+})
+
+/* ------------------------------------------------- code block cards -- */
+
+const codeMessageText = [
+  'Here is the worker prompt you asked for:',
+  '',
+  '```text',
+  'You are working in the orchestrator project.',
+  '',
+  '1. Read index.js.',
+  '2. Fix the bug.',
+  '```',
+  '',
+  'And a plain block:',
+  '',
+  '```',
+  'plain text',
+  '```',
+].join('\n')
+const codeClient = await mountClient({
+  messages: [{
+    id: 'm-code',
+    role: 'assistant',
+    text: codeMessageText,
+    at: 1,
+    provider: 'demo',
+    model: 'demo-1',
+  }],
+})
+await codeClient.settle()
+
+await test('fenced prompts render as code cards with a header, label and copy button', () => {
+  const cards = findAllIn(codeClient.tree(), node => node.props?.className === 'orch-code')
+  assert(cards.length === 2, `expected two fenced code cards, saw ${cards.length}`)
+  const heads = findAllIn(codeClient.tree(), node => node.props?.className === 'orch-code-head')
+  assert(heads.length === 2, `expected a header per code card, saw ${heads.length}`)
+  const labels = findAllIn(codeClient.tree(), node => node.props?.className === 'orch-code-lang').map(textIn)
+  assert(labels.includes('code.prompt'), `the text fence is not labelled as a prompt: ${labels.join(',')}`)
+  assert(labels.includes('code.block'), `the plain fence is not labelled as a code block: ${labels.join(',')}`)
+  const buttons = findAllIn(codeClient.tree(), node => node.props?.className === 'orch-code-copy')
+  assert(buttons.length === 2, `expected a copy button per code card, saw ${buttons.length}`)
+  assert(buttons.every(button => String(textIn(button)).includes('action.copy')), 'a code card has no Copy label')
+  const pres = findAllIn(codeClient.tree(), node => node.type === 'pre')
+  assert(pres.length === 2, `expected two code bodies, saw ${pres.length}`)
+  assert(pres[0].props?.['data-language'] === 'text', 'the text fence lost its language')
+  assert(String(textIn(pres[0])).includes('1. Read index.js.'), 'the prompt body is missing from the card')
+
+  const style = findAllIn(codeClient.tree(), node => node.type === 'style')[0]
+  const css = textIn(style)
+  assert(css.includes('.orch-code-head'), 'the code card header has no style')
+  assert(css.includes('white-space:pre-wrap'), 'the code body does not wrap long prompts')
+  assert(css.includes('max-height:360px'), 'the code body has no scrollable height')
+})
+
+await test('the code card Copy button copies the block and shows Copied feedback', async () => {
+  let copied = ''
+  Object.defineProperty(globalThis, 'navigator', {
+    configurable: true,
+    value: { clipboard: { async writeText(value) { copied = value } } },
+  })
+  codeClient.render()
+  await codeClient.settle()
+  const button = findAllIn(codeClient.tree(), node => node.props?.className === 'orch-code-copy')[0]
+  assert(button !== undefined, 'the code card copy button is missing')
+  button.props.onClick()
+  await new Promise(resolve => setTimeout(resolve, 25))
+  codeClient.render()
+  await codeClient.settle()
+  assert(copied === 'You are working in the orchestrator project.\n\n1. Read index.js.\n2. Fix the bug.',
+    `the copied prompt was wrong: ${JSON.stringify(copied)}`)
+  const updated = findAllIn(codeClient.tree(), node => node.props?.className === 'orch-code-copy')[0]
+  assert(String(textIn(updated)).includes('action.copied'), 'the copy button gave no Copied feedback')
+  assert(updated.props?.['data-state'] === 'done', 'the copied card did not enter its done state')
 })
 
 if (failures.length === 0) {

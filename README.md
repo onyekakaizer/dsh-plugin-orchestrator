@@ -77,9 +77,12 @@ title bar inside the panel. Everything lives in the composer block at the bottom
 - The workspace is resolved on every request from the on-screen session — live first, then the
   persisted session catalog — so a cold launch that renders the panel before the Session is open
   still lands on the already-selected workspace instead of showing `No workspace`.
-- **Two levels of copy.** The action bar under a reply copies the whole message — prose and
-  code. Each fenced block also carries its own copy control in its top-right corner, revealed on
-  hover (always visible on touch), which copies only that block.
+- **Copyable prompt cards.** The action bar under a reply copies the whole message. Every
+  fenced block renders as its own code card with a subtle header label (`Prompt` for
+  `text`/`markdown`, the language otherwise) and an always-visible **Copy** button. The body
+  wraps and scrolls, and Copy copies only that block. The system prompt also requires every
+  implementation or handoff prompt to be wrapped in a single fenced block, with commentary
+  outside the fence.
 - **Send to left session** on every orchestrator reply dispatches it into the active
   left-sidebar session as a queued prompt through the shipped
   `ctx.remote.session.prompt` Remote. When the reply contains a fenced block — the drafted

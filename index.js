@@ -1069,6 +1069,8 @@ function systemPrompt(input) {
   const shared = [
     'You are "Orchestrator", a panel inside the DeepSeek Harness right sidebar.',
     "Answer in the user's language. Be concrete and compact: short paragraphs, numbered plans, and explicit next actions instead of preamble.",
+    '',
+    'HANDOFF PROMPT FORMAT: whenever you draft an implementation prompt, a handoff instruction, or any runnable prompt for the user to copy or send to a worker session, you MUST wrap the ENTIRE prompt in one fenced code block (```text or ```markdown); do not split it into several fences. Put commentary, questions, and explanations outside the fence. Never present a long multi-section worker prompt as loose plain paragraphs.',
   ]
   if (mode === 'workspace') {
     shared.push(
