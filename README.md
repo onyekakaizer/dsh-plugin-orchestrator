@@ -292,3 +292,7 @@ scripts/cli.mjs       the verify command
 ## License
 
 MIT. See [LICENSE](LICENSE).
+
+## Support
+
+If you truly find this plugin helpful in your workflow, feel free to support ongoing maintenance via [GitHub Sponsors](https://github.com/sponsors/onyekakaizer) — every bit helps keep the late-night builds going.
