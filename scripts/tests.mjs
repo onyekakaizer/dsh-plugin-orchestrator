@@ -119,6 +119,8 @@ await mkdir(projectB, { recursive: true })
 process.env.DSH_HOME = dshHome
 
 const dispatch = { created: [], prompts: [] }
+const activeSessions = []
+const titles = new Map()
 const imageSaves = []
 const live = new Map()
 const pressures = new Map()
@@ -126,6 +128,9 @@ const services = {
   sessions: { get: id => live.get(id), list: () => [] },
   tokenMeter: { contextPressure: session => pressures.get(session.id) ?? {} },
   sessionController: {
+    async list() {
+      return { items: activeSessions.slice() }
+    },
     async create(request) {
       dispatch.created.push(request)
       return { sessionId: `session-new-${dispatch.created.length}` }
@@ -135,10 +140,15 @@ const services = {
       return { accepted: true }
     },
   },
-  sessionTitle: { get: () => undefined },
+  sessionTitle: {
+    get: session => (titles.has(session.id) ? { title: titles.get(session.id) } : undefined),
+  },
   agentDefaultModel: { currentSelection: () => ({ provider: 'demo', model: 'demo-1' }) },
   workspaceRegistry: {
-    list: () => [{ id: 'ws-alpha', path: realpathSync(projectA), title: 'alpha' }],
+    list: () => [
+      { id: 'ws-alpha', path: realpathSync(projectA), title: 'alpha' },
+      { id: 'ws-beta', path: realpathSync(projectB), title: 'beta' },
+    ],
   },
   attachments: {
     async saveImage({ data, mediaType, name }) {
@@ -325,6 +335,153 @@ await test('the threshold is configurable', async () => {
   const { json } = await strict.post({ op: 'dispatch', sessionId: 'session-a2', text: 'strict threshold' })
   assert(json.threshold === 50, `the configured threshold was not applied: ${json.threshold}`)
   assert(json.routedTo === 'new', 'a lower threshold did not force a fresh session')
+})
+
+/* ---------------------------------------------------- approved dispatch -- */
+
+await test('bootstrap reports the worker session the approval names', async () => {
+  liveSession('session-a1', 40)
+  titles.set('session-a1', 'Fix image attachments')
+  const { json } = await host.post({ op: 'bootstrap', sessionId: 'session-a1' })
+  assert(json.worker?.id === 'session-a1', `unexpected worker: ${JSON.stringify(json.worker)}`)
+  assert(json.worker?.title === 'Fix image attachments', 'the worker title is missing from bootstrap')
+})
+
+await test('dispatch_prompt refuses an empty prompt before touching any session', async () => {
+  dispatch.prompts.length = 0
+  const { status, json } = await host.post({
+    op: 'dispatch_prompt',
+    workspaceId: 'ws-alpha',
+    promptText: '   ',
+    target: 'active',
+  })
+  assert(status === 400, `expected HTTP 400, saw ${status}`)
+  assert(json.ok === false, 'an empty prompt was accepted')
+  assert(/empty prompt/.test(json.error ?? ''), `unexpected refusal: ${json.error}`)
+  assert(dispatch.prompts.length === 0, 'an empty prompt reached a session')
+})
+
+await test('dispatch_prompt refuses an unknown target', async () => {
+  const { status, json } = await host.post({
+    op: 'dispatch_prompt',
+    workspaceId: 'ws-alpha',
+    promptText: 'do the work',
+    target: 'somewhere',
+  })
+  assert(status === 400, `expected HTTP 400, saw ${status}`)
+  assert(/target/.test(json.error ?? ''), `unexpected refusal: ${json.error}`)
+})
+
+await test('dispatch_prompt requires a workspace that belongs to the panel', async () => {
+  dispatch.prompts.length = 0
+  const unknown = await host.post({
+    op: 'dispatch_prompt',
+    workspaceId: 'not-a-workspace',
+    promptText: 'do the work',
+    target: 'active',
+    sessionId: 'session-a1',
+  })
+  assert(unknown.status === 400, `an unknown workspace was accepted: ${unknown.status}`)
+  assert(/workspaceId/.test(unknown.json.error ?? ''), `unexpected refusal: ${unknown.json.error}`)
+
+  liveSession('session-a1', 40)
+  const foreign = await host.post({
+    op: 'dispatch_prompt',
+    workspaceId: 'ws-beta',
+    promptText: 'do the work',
+    target: 'active',
+    sessionId: 'session-a1',
+  })
+  assert(foreign.status === 400, `a foreign workspace was accepted: ${foreign.status}`)
+  assert(/selected workspace/.test(foreign.json.error ?? ''), `unexpected refusal: ${foreign.json.error}`)
+  assert(dispatch.prompts.length === 0, 'a refused prompt reached a session')
+})
+
+await test('dispatch_prompt routes to the on-screen worker session', async () => {
+  liveSession('session-a1', 40)
+  titles.set('session-a1', 'Fix image attachments')
+  activeSessions.length = 0
+  activeSessions.push(
+    { sessionId: 'session-a2', cwd: realpathSync(projectA), updatedAt: 9 },
+    { sessionId: 'session-a1', cwd: realpathSync(projectA), updatedAt: 1 },
+  )
+  dispatch.created.length = 0
+  dispatch.prompts.length = 0
+  const { json } = await host.post({
+    op: 'dispatch_prompt',
+    workspaceId: 'ws-alpha',
+    promptText: '  Implement the approved plan.  ',
+    target: 'active',
+    sessionId: 'session-a1',
+  })
+  assert(json.ok === true, `dispatch_prompt failed: ${json.error}`)
+  assert(json.sessionId === 'session-a1', `routed to ${json.sessionId}`)
+  assert(json.sessionTitle === 'Fix image attachments', `unexpected title: ${json.sessionTitle}`)
+  assert(json.created === false, 'an existing session should not be reported as new')
+  assert(dispatch.created.length === 0, 'a session was created despite an active worker')
+  assert(dispatch.prompts.at(-1)?.sessionId === 'session-a1', 'the prompt did not reach the on-screen worker')
+  assert(dispatch.prompts.at(-1)?.content?.[0]?.text === 'Implement the approved plan.', 'the prompt was not trimmed')
+  assert(json.workspaceId === realpathSync(projectA), 'the response lost the workspace')
+})
+
+await test('dispatch_prompt falls back to the most recently active workspace session', async () => {
+  liveSession('session-a2', 10)
+  activeSessions.length = 0
+  activeSessions.push(
+    { sessionId: 'session-a2', cwd: realpathSync(projectA), updatedAt: 9 },
+    { sessionId: 'session-a1', cwd: realpathSync(projectA), updatedAt: 1 },
+  )
+  titles.set('session-a2', 'Recent worker')
+  dispatch.created.length = 0
+  dispatch.prompts.length = 0
+  const { json } = await host.post({
+    op: 'dispatch_prompt',
+    workspaceId: realpathSync(projectA),
+    promptText: 'Continue from the latest session.',
+    target: 'active',
+  })
+  assert(json.ok === true, `dispatch_prompt failed: ${json.error}`)
+  assert(json.sessionId === 'session-a2', `the active session list was not consulted: ${json.sessionId}`)
+  assert(json.sessionTitle === 'Recent worker', `unexpected title: ${json.sessionTitle}`)
+  assert(dispatch.created.length === 0, 'a session was created while activity existed')
+  assert(dispatch.prompts.at(-1)?.sessionId === 'session-a2', 'the prompt missed the active session')
+})
+
+await test('dispatch_prompt creates a session when the workspace has none active', async () => {
+  activeSessions.length = 0
+  dispatch.created.length = 0
+  dispatch.prompts.length = 0
+  const { json } = await host.post({
+    op: 'dispatch_prompt',
+    workspaceId: 'ws-alpha',
+    promptText: 'Start this workspace from scratch.',
+    target: 'active',
+  })
+  assert(json.ok === true, `dispatch_prompt failed: ${json.error}`)
+  assert(json.created === true, 'a fallback session was not reported as created')
+  assert(json.sessionId === 'session-new-1', `unexpected session: ${json.sessionId}`)
+  assert(dispatch.created[0]?.workspaceId === 'ws-alpha', 'the new session did not join the workspace')
+  assert(json.sessionTitle === 'alpha', `the fallback title should name the workspace: ${json.sessionTitle}`)
+  assert(dispatch.prompts.at(-1)?.sessionId === 'session-new-1', 'the prompt missed the new session')
+})
+
+await test('target new starts a fresh session even when an active worker exists', async () => {
+  activeSessions.length = 0
+  activeSessions.push({ sessionId: 'session-a1', cwd: realpathSync(projectA), updatedAt: 5 })
+  dispatch.created.length = 0
+  dispatch.prompts.length = 0
+  const { json } = await host.post({
+    op: 'dispatch_prompt',
+    workspaceId: 'ws-alpha',
+    promptText: 'Begin in a clean window.',
+    target: 'new',
+    sessionId: 'session-a1',
+  })
+  assert(json.ok === true, `dispatch_prompt failed: ${json.error}`)
+  assert(json.created === true, 'target new reused the active session')
+  assert(json.sessionId === 'session-new-1', `unexpected session: ${json.sessionId}`)
+  assert(dispatch.created.length === 1, 'no session was created for target new')
+  assert(dispatch.prompts.at(-1)?.sessionId === 'session-new-1', 'the prompt missed the fresh session')
 })
 
 /* -------------------------------------------------------- attachments -- */
@@ -1198,6 +1355,7 @@ async function mountClient(options = {}) {
   }
 
   const sentMessages = []
+  const promptSends = []
   const state = {
     holdFactory: null,
     failNextSend: false,
@@ -1231,6 +1389,7 @@ async function mountClient(options = {}) {
         limits: { maxTokens: 800, historyLimit: 20 },
         paths: { projectsRoot: '/Users/demo/Documents' },
         sessionContext: { percent: 59, pressureTokens: 59_000, contextWindow: 100_000 },
+        worker: { id: 'session-1', title: 'Fix image attachments' },
         contextThreshold: 70,
         workspaceOpen: true,
       })
@@ -1323,6 +1482,18 @@ async function mountClient(options = {}) {
     if (body.op === 'dispatch') {
       return json({ ok: true, routedTo: 'existing', sessionId: body.sessionId, contextPercent: 59, threshold: 70, reason: 'ok' })
     }
+    if (body.op === 'dispatch_prompt') {
+      promptSends.push(body)
+      const fresh = body.target === 'new'
+      return json({
+        ok: true,
+        sessionId: fresh ? 'session-new' : 'session-1',
+        sessionTitle: fresh ? 'New worker session' : 'Fix image attachments',
+        target: body.target,
+        created: fresh,
+        workspaceId: body.workspaceId,
+      })
+    }
     return json({ ok: false, error: `unexpected op ${body.op}` }, 400)
   }
   function json(value, status = 200) {
@@ -1398,6 +1569,7 @@ async function mountClient(options = {}) {
     calls,
     sidebar,
     sentMessages,
+    promptSends,
     switchTo,
     settle,
     render,
@@ -1952,6 +2124,133 @@ await test('the code card Copy button copies the block and shows Copied feedback
   const updated = findAllIn(codeClient.tree(), node => node.props?.className === 'orch-code-copy')[0]
   assert(String(textIn(updated)).includes('action.copied'), 'the copy button gave no Copied feedback')
   assert(updated.props?.['data-state'] === 'done', 'the copied card did not enter its done state')
+})
+
+await test('a Prompt card offers Send to Worker and New Session beside Copy', () => {
+  const cards = findAllIn(codeClient.tree(), node => node.props?.className === 'orch-code')
+  assert(cards.length === 2, `expected two code cards, saw ${cards.length}`)
+  const sendButtons = card => findAllIn(card, node => String(node.props?.className ?? '').includes('orch-code-send'))
+  const promptButtons = sendButtons(cards[0])
+  assert(promptButtons.length === 2, `expected two dispatch controls on the Prompt card, saw ${promptButtons.length}`)
+  assert(promptButtons.some(button => button.props['aria-label'] === 'send.worker'), 'the Send to Worker control is missing')
+  assert(promptButtons.some(button => button.props['aria-label'] === 'send.newSession'), 'the New Session control is missing')
+  assert(String(textIn(promptButtons[0])).includes('send.worker'), 'the Send to Worker label is missing')
+  assert(sendButtons(cards[1]).length === 0, 'a plain code block offered a worker dispatch')
+})
+
+await test('Send to Worker asks for inline approval before dispatching', async () => {
+  const card = findAllIn(codeClient.tree(), node => node.props?.className === 'orch-code')[0]
+  const primary = findAllIn(card, node => node.props?.className === 'orch-code-send')[0]
+  assert(primary !== undefined, 'the Send to Worker button is missing')
+  primary.props.onClick()
+  await new Promise(resolve => setTimeout(resolve, 10))
+  codeClient.render()
+  await codeClient.settle()
+
+  const confirm = findAllIn(codeClient.tree(), node => node.props?.className === 'orch-code-confirm')
+  assert(confirm.length === 1, `expected one inline approval, saw ${confirm.length}`)
+  const text = String(textIn(confirm[0]))
+  assert(text.includes('send.confirmActive'), `the approval did not name the destination: ${text}`)
+  assert(text.includes('Fix image attachments'), `the approval did not name the active Session: ${text}`)
+  const buttons = findAllIn(confirm[0], node => node.props?.className === 'orch-btn')
+  assert(buttons.some(button => String(textIn(button)).includes('send.approve')), 'Approve & Send is missing')
+  assert(buttons.some(button => String(textIn(button)).includes('action.cancel')), 'Cancel is missing')
+  assert(codeClient.promptSends.length === 0, 'the prompt was dispatched before approval')
+})
+
+await test('Cancel dismisses the approval without dispatching', async () => {
+  const confirm = findAllIn(codeClient.tree(), node => node.props?.className === 'orch-code-confirm')[0]
+  const cancel = findAllIn(confirm, node => node.props?.className === 'orch-btn'
+    && String(textIn(node)).includes('action.cancel'))[0]
+  assert(cancel !== undefined, 'the Cancel button is missing')
+  cancel.props.onClick()
+  await new Promise(resolve => setTimeout(resolve, 10))
+  codeClient.render()
+  await codeClient.settle()
+
+  assert(findAllIn(codeClient.tree(), node => node.props?.className === 'orch-code-confirm').length === 0,
+    'the approval stayed open after Cancel')
+  assert(codeClient.promptSends.length === 0, 'Cancel dispatched the prompt anyway')
+  assert(findAllIn(codeClient.tree(), node => node.props?.className === 'orch-code-send').length > 0,
+    'Cancel did not restore the dispatch controls')
+})
+
+await test('Approve & Send dispatches to the active worker and shows the sent state', async () => {
+  const card = findAllIn(codeClient.tree(), node => node.props?.className === 'orch-code')[0]
+  findAllIn(card, node => node.props?.className === 'orch-code-send')[0].props.onClick()
+  await new Promise(resolve => setTimeout(resolve, 10))
+  codeClient.render()
+  await codeClient.settle()
+
+  const confirm = findAllIn(codeClient.tree(), node => node.props?.className === 'orch-code-confirm')[0]
+  const approve = findAllIn(confirm, node => node.props?.className === 'orch-btn'
+    && String(textIn(node)).includes('send.approve'))[0]
+  assert(approve !== undefined, 'Approve & Send is missing')
+  approve.props.onClick()
+  await new Promise(resolve => setTimeout(resolve, 30))
+  codeClient.render()
+  await codeClient.settle()
+
+  assert(codeClient.promptSends.length === 1, `expected one dispatch, saw ${codeClient.promptSends.length}`)
+  const request = codeClient.promptSends[0]
+  assert(request.op === 'dispatch_prompt', `unexpected operation: ${request.op}`)
+  assert(request.target === 'active', `unexpected target: ${request.target}`)
+  assert(request.workspaceId === '/Users/demo/project', `unexpected workspace: ${request.workspaceId}`)
+  assert(request.promptText === 'You are working in the orchestrator project.\n\n1. Read index.js.\n2. Fix the bug.',
+    `unexpected prompt: ${JSON.stringify(request.promptText)}`)
+  assert(request.sessionId === 'session-1', 'the on-screen worker was not named')
+
+  const sent = findAllIn(codeClient.tree(), node => node.props?.className === 'orch-code-sent')
+  assert(sent.length === 1, `expected one sent state, saw ${sent.length}`)
+  const sentText = String(textIn(sent[0]))
+  assert(sentText.includes('send.sent'), `the sent state has no confirmation: ${sentText}`)
+  assert(sentText.includes('Fix image attachments'), `the sent state did not name the Session: ${sentText}`)
+  assert(sentText.includes('send.again'), 'the sent state offers no Send again action')
+
+  const updatedCard = findAllIn(codeClient.tree(), node => node.props?.className === 'orch-code')[0]
+  assert(findAllIn(updatedCard, node => String(node.props?.className ?? '').includes('orch-code-send')).length === 0,
+    'the sent Prompt card still offers a duplicate dispatch')
+})
+
+await test('Send again re-enables the Prompt card dispatch controls', async () => {
+  const again = findAllIn(codeClient.tree(), node => node.props?.className === 'orch-link')[0]
+  assert(again !== undefined, 'Send again is missing')
+  again.props.onClick()
+  await new Promise(resolve => setTimeout(resolve, 10))
+  codeClient.render()
+  await codeClient.settle()
+
+  assert(findAllIn(codeClient.tree(), node => node.props?.className === 'orch-code-sent').length === 0,
+    'the sent state survived Send again')
+  const card = findAllIn(codeClient.tree(), node => node.props?.className === 'orch-code')[0]
+  assert(findAllIn(card, node => String(node.props?.className ?? '').includes('orch-code-send')).length === 2,
+    'Send again did not restore both dispatch controls')
+})
+
+await test('New Session approval dispatches into a fresh session', async () => {
+  const card = findAllIn(codeClient.tree(), node => node.props?.className === 'orch-code')[0]
+  const secondary = findAllIn(card, node => String(node.props?.className ?? '').includes('orch-code-send--icon'))[0]
+  assert(secondary !== undefined, 'the New Session control is missing')
+  secondary.props.onClick()
+  await new Promise(resolve => setTimeout(resolve, 10))
+  codeClient.render()
+  await codeClient.settle()
+
+  const confirm = findAllIn(codeClient.tree(), node => node.props?.className === 'orch-code-confirm')[0]
+  assert(String(textIn(confirm)).includes('send.confirmNew'), `unexpected new-session approval: ${textIn(confirm)}`)
+  const approve = findAllIn(confirm, node => node.props?.className === 'orch-btn'
+    && String(textIn(node)).includes('send.approve'))[0]
+  approve.props.onClick()
+  await new Promise(resolve => setTimeout(resolve, 30))
+  codeClient.render()
+  await codeClient.settle()
+
+  const request = codeClient.promptSends.at(-1)
+  assert(request.target === 'new', `unexpected target: ${request.target}`)
+  assert(codeClient.promptSends.length === 2, 'the new-session dispatch was not recorded')
+  const sent = findAllIn(codeClient.tree(), node => node.props?.className === 'orch-code-sent')[0]
+  assert(sent !== undefined, 'the new-session dispatch gave no sent state')
+  assert(String(textIn(sent)).includes('New worker session'), 'the sent state did not name the fresh session')
 })
 
 if (failures.length === 0) {

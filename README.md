@@ -82,10 +82,11 @@ title bar inside the panel. Everything lives in the composer block at the bottom
   still lands on the already-selected workspace instead of showing `No workspace`.
 - **Copyable prompt cards.** The action bar under a reply copies the whole message. Every
   fenced block renders as its own code card with a subtle header label (`Prompt` for
-  `text`/`markdown`, the language otherwise) and an always-visible **Copy** button. The body
-  wraps and scrolls, and Copy copies only that block. The system prompt also requires every
-  implementation or handoff prompt to be wrapped in a single fenced block, with commentary
-  outside the fence.
+  `text`/`markdown`, the language otherwise) and an always-visible **Copy** button. Prompt cards
+  also carry **Send to Worker** and **New session** controls, described under
+  [explicit prompt dispatch](#explicit-prompt-dispatch). The body wraps and scrolls, and Copy
+  copies only that block. The system prompt also requires every implementation or handoff prompt
+  to be wrapped in a single fenced block, with commentary outside the fence.
 - **Clean Markdown.** Outside fenced blocks, headings, bold, italic, inline code, and bullet or
   numbered lists render as real styled elements instead of raw `#` and `*` markers. The system
   prompt also asks for short paragraphs, simple bullets and at most one section-label level,
@@ -168,6 +169,29 @@ The dispatch response reports the decision: `{ routedTo: 'existing' | 'new', ses
 previousSessionId, contextPercent, threshold, reason }`. New sessions are created through
 `ctx.sessionController.create({ workspaceId })` in the same workspace and prompted through
 `ctx.sessionController.prompt`, so they appear in the left sidebar like any other session.
+
+### Explicit prompt dispatch
+
+The **Send to Worker** action on a fenced Prompt card is the approved path for a drafted prompt.
+The first click only opens an inline confirmation naming the Session it will join — **Approve &
+Send** posts it, **Cancel** closes the step without touching any Session. The **+** beside it is
+**New session**, which asks the same question for a fresh context window. After the Host accepts
+the prompt the card shows `Sent to <session title> ✓` and a **Send again** link, so a second click
+cannot repeat the dispatch by accident.
+
+`dispatch_prompt` accepts `{ workspaceId, promptText, target: 'active' | 'new' }`:
+
+- `promptText` must be non-empty, and the named workspace must be the one the panel is showing
+  (or a registered workspace when no on-screen Session resolves). A request for a different
+  workspace is refused before any Session is touched.
+- `target: 'active'` prefers the on-screen Session the Client reports. Without one it reads
+  `ctx.sessionController.list({})`, whose summaries arrive ordered by activity, and takes the most
+  recently used Session in that workspace; the durable workspace account is the last fallback.
+- When the workspace has no active Session, or `target === 'new'`, the Host creates one with
+  `ctx.sessionController.create({ workspaceId })` (or `{ cwd }` on a profile without a registry)
+  and prompts the Session it returned.
+- The prompt is queued with `ctx.sessionController.prompt` and the response is
+  `{ ok: true, sessionId, sessionTitle, target, created }`.
 
 ### Attachments
 

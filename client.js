@@ -5,11 +5,11 @@
  * the header (title, Workspace/Idea switch, model picker), the workspace badge,
  * the Idea-mode drawer, the transcript, and the composer.
  *
- * The panel needs a Host for two things the browser cannot do — calling the
- * configured model and storing threads — so it talks to the bundle's own Host
- * half over the private `/orchestrator` route the Host registers. Dispatching a
- * reply into the worker session needs no Host code: it goes through the shipped
- * `ctx.remote.session.prompt` Remote.
+ * The panel needs a Host for the things the browser cannot do — calling the
+ * configured model, storing threads, and reaching the worker Session — so it
+ * talks to the bundle's own Host half over the private `/orchestrator` route.
+ * An approved Prompt card and the reply action bar both dispatch through that
+ * half, which resolves the worker Session with the session-controller service.
  *
  * Only `react` and the Client services below are loaded; no Harness Client
  * package is imported, so nothing here breaks when those packages change.
@@ -129,6 +129,19 @@ window.__ModuleLoader__.load({
       'action.dispatch': 'Send to left session',
       'action.dispatchBusy': 'Sending…',
       'action.dispatchDone': 'Sent',
+      'send.worker': 'Send to Worker',
+      'send.workerHint': 'Send this prompt to the active worker session',
+      'send.newSession': 'New session',
+      'send.newSessionHint': 'Send this prompt to a new session in this workspace',
+      'send.confirmActive': 'Send to "{title}"?',
+      'send.confirmNew': 'Send to a new session in this workspace?',
+      'send.approve': 'Approve & Send',
+      'send.sending': 'Sending…',
+      'send.sent': 'Sent to {title} ✓',
+      'send.again': 'Send again',
+      'send.activeFallback': 'the active session',
+      'note.sentPrompt': 'Sent to {title}.',
+      'error.noWorkspace': 'No workspace is open to receive the prompt.',
       'placeholder.workspace': 'Ask for a plan, a review, or the next instruction to hand to the worker session…',
       'placeholder.idea': 'Think out loud: a new project, a feature, a cross-project idea…',
       'empty.workspace': 'This thread follows the workspace opened in the left sidebar. One thread per workspace, across every worker session you create, switch, or delete.',
@@ -226,6 +239,19 @@ window.__ModuleLoader__.load({
       'action.dispatch': '发送到左侧会话',
       'action.dispatchBusy': '发送中…',
       'action.dispatchDone': '已发送',
+      'send.worker': '发送到工作会话',
+      'send.workerHint': '把这段提示词发送到当前工作会话',
+      'send.newSession': '新建会话',
+      'send.newSessionHint': '在本工作区新建会话并发送这段提示词',
+      'send.confirmActive': '发送到“{title}”？',
+      'send.confirmNew': '在本工作区新建会话并发送？',
+      'send.approve': '确认并发送',
+      'send.sending': '发送中…',
+      'send.sent': '已发送到 {title} ✓',
+      'send.again': '再次发送',
+      'send.activeFallback': '当前会话',
+      'note.sentPrompt': '已发送到 {title}。',
+      'error.noWorkspace': '当前没有打开的工作区，无法发送。',
       'placeholder.workspace': '请给出一份计划、一次评审，或可直接交给工作会话的下一步指令…',
       'placeholder.idea': '随意展开：新项目、新功能、跨项目想法…',
       'empty.workspace': '此线程跟随左侧边栏中打开的工作区。一个工作区一条线程，无论你新建、切换或删除多少个工作会话。',
@@ -330,11 +356,23 @@ body[data-ds-dark-theme] .orch-msg[data-role="assistant"] .orch-bubble { border-
 .orch-code-copy:active { background:var(--dsw-alias-interactive-bg-active); }
 .orch-code-copy:focus-visible { outline:2px solid var(--dsw-alias-brand-primary); outline-offset:1px; }
 .orch-code-copy[data-state="done"] { color:var(--dsw-alias-state-success-primary); }
+.orch-code-actions { flex:0 0 auto; display:inline-flex; align-items:center; gap:2px; }
+.orch-code-send { appearance:none; flex:0 0 auto; display:inline-flex; align-items:center; gap:4px; padding:3px 7px; border-radius:6px; border:1px solid transparent; background:transparent; color:var(--dsw-alias-brand-primary); font:inherit; font-size:10px; line-height:1; cursor:pointer; transition:background .12s ease, opacity .12s ease; }
+.orch-code-send:hover:not(:disabled) { background:var(--dsw-alias-interactive-bg-hover); }
+.orch-code-send:active:not(:disabled) { background:var(--dsw-alias-interactive-bg-active); }
+.orch-code-send:focus-visible { outline:2px solid var(--dsw-alias-brand-primary); outline-offset:1px; }
+.orch-code-send:disabled { opacity:.55; cursor:default; }
+.orch-code-send--icon { padding:3px 5px; color:var(--dsw-alias-label-secondary); }
+.orch-code-sent { flex:0 0 auto; display:inline-flex; align-items:center; gap:6px; font-size:10px; line-height:1; color:var(--dsw-alias-state-success-primary); }
+.orch-code-confirm { display:flex; flex-wrap:wrap; align-items:center; gap:6px; padding:6px 8px; border-bottom:1px solid var(--dsw-alias-border-l1); background:var(--dsw-alias-bg-layer-1); font-size:11px; color:var(--dsw-alias-label-secondary); }
+.orch-code-confirm-text { flex:1 1 150px; min-width:0; overflow-wrap:anywhere; }
 .orch-code pre { margin:0; padding:10px 12px; max-width:100%; max-height:360px; overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere; word-break:break-word; background:transparent; border:0; font-family:var(--dsh-font-family-code, ui-monospace, SFMono-Regular, Menlo, monospace); font-size:var(--dsh-code-font-size, 11px); line-height:1.55; }
 .orch-code pre code { font:inherit; color:inherit; background:transparent; padding:0; }
 body[data-ds-dark-theme] .orch-code { border-color:var(--dsw-alias-border-l2-darkmode-thin); }
 body[data-ds-dark-theme] .orch-code-head { border-bottom-color:var(--dsw-alias-border-l2-darkmode-thin); }
+body[data-ds-dark-theme] .orch-code-confirm { border-bottom-color:var(--dsw-alias-border-l2-darkmode-thin); }
 @media (prefers-reduced-motion: reduce) { .orch-code-copy { transition:none; } }
+@media (prefers-reduced-motion: reduce) { .orch-code-send { transition:none; } }
 .orch-bubble[data-streaming="true"]::after { content:''; display:inline-block; width:6px; height:13px; margin-left:2px; vertical-align:-2px; background:var(--dsw-alias-brand-primary); animation:orch-blink 1s steps(2,start) infinite; }
 @keyframes orch-blink { 0%,50% { opacity:1 } 50.01%,100% { opacity:0 } }
 @media (prefers-reduced-motion: reduce) { .orch-bubble[data-streaming="true"]::after { animation:none } }
@@ -716,9 +754,11 @@ body[data-ds-dark-theme] .orch-code-head { border-bottom-color:var(--dsw-alias-b
      * Only fenced blocks are recognised; everything else keeps the bubble's
      * `pre-wrap` text formatting. Each block carries its own copy control, so a
      * drafted prompt can be copied without the surrounding conversation, while
-     * the message action bar keeps copying the whole reply.
+     * the message action bar keeps copying the whole reply. A prompt block also
+     * carries the explicit dispatch controls: the user approves the destination
+     * inline before anything reaches the worker session.
      * @param text - the message body.
-     * @param options - message identity, the copied-block key, the copy handler and copy strings.
+     * @param options - message identity, block UI state, handlers and copy strings.
      * @returns React children for the bubble.
      */
     function renderBody(text, options) {
@@ -738,12 +778,71 @@ body[data-ds-dark-theme] .orch-code-head { border-bottom-color:var(--dsw-alias-b
         const copiedBlock = options.copiedKey === blockKey
         const language = match[1].trim()
         const normalized = language.toLowerCase()
+        const promptBlock = normalized !== ''
+          && (normalized === 'text' || normalized === 'markdown' || normalized === 'md' || normalized === 'prompt')
         const label = language === ''
           ? options.translate('code.block')
-          : normalized === 'text' || normalized === 'markdown' || normalized === 'md' || normalized === 'prompt'
+          : promptBlock
             ? options.translate('code.prompt')
             : language
+        const send = options.send
+        const sendable = promptBlock && send !== undefined && send.enabled === true
+        const sent = sendable ? send.sentBlocks?.[blockKey] : undefined
+        const confirming = sendable && send.pending?.blockKey === blockKey ? send.pending : null
+        const sending = confirming !== null && send.sendingBlock === blockKey
         const copyLabel = copiedBlock ? options.translate('action.copied') : options.translate('action.copy')
+        const sendActions = sendable && sent === undefined && confirming === null
+          ? h('span', { className: 'orch-code-actions' },
+            h('button', {
+              type: 'button',
+              className: 'orch-code-send',
+              title: options.translate('send.workerHint'),
+              'aria-label': options.translate('send.worker'),
+              disabled: send.sendingBlock !== '',
+              onClick: () => send.onAsk(blockKey, code, 'active'),
+            },
+            h(MiniIcon, { name: 'arrow', size: 11 }),
+            h('span', { className: 'orch-code-copy-label' }, options.translate('send.worker'))),
+            h('button', {
+              type: 'button',
+              className: 'orch-code-send orch-code-send--icon',
+              title: options.translate('send.newSessionHint'),
+              'aria-label': options.translate('send.newSession'),
+              disabled: send.sendingBlock !== '',
+              onClick: () => send.onAsk(blockKey, code, 'new'),
+            },
+            h(MiniIcon, { name: 'plus', size: 11 })))
+          : null
+        const sentState = sendable && sent !== undefined
+          ? h('span', { className: 'orch-code-sent', role: 'status', 'aria-live': 'polite' },
+            h('span', null, options.translate('send.sent', { title: sent.title })),
+            h('button', {
+              type: 'button',
+              className: 'orch-link',
+              onClick: () => send.onAgain(blockKey),
+            }, options.translate('send.again')))
+          : null
+        const confirmRow = confirming === null
+          ? null
+          : h('div', { className: 'orch-code-confirm', role: 'group', 'aria-label': options.translate('send.worker') },
+            h('span', { className: 'orch-code-confirm-text' }, confirming.target === 'new'
+              ? options.translate('send.confirmNew')
+              : options.translate('send.confirmActive', {
+                title: send.activeSessionTitle ?? options.translate('send.activeFallback'),
+              })),
+            h('button', {
+              type: 'button',
+              className: 'orch-btn',
+              'data-tone': 'accent',
+              disabled: sending,
+              onClick: () => send.onConfirm(blockKey, code, confirming.target),
+            }, sending ? options.translate('send.sending') : options.translate('send.approve')),
+            h('button', {
+              type: 'button',
+              className: 'orch-btn',
+              disabled: sending,
+              onClick: () => send.onCancel(),
+            }, options.translate('action.cancel')))
         children.push(h('div', {
           key: `c${index++}`,
           className: 'orch-code',
@@ -752,6 +851,8 @@ body[data-ds-dark-theme] .orch-code-head { border-bottom-color:var(--dsw-alias-b
         },
         h('div', { className: 'orch-code-head' },
           h('span', { className: 'orch-code-lang', title: language === '' ? label : language }, label),
+          sendActions,
+          sentState,
           h('button', {
             type: 'button',
             className: 'orch-code-copy',
@@ -762,6 +863,7 @@ body[data-ds-dark-theme] .orch-code-head { border-bottom-color:var(--dsw-alias-b
           },
           h(MiniIcon, { name: copiedBlock ? 'check' : 'copy', size: 12 }),
           h('span', { className: 'orch-code-copy-label', 'aria-live': 'polite' }, copyLabel))),
+        confirmRow,
         h('pre', { 'data-language': language === '' ? undefined : language }, h('code', null, code))))
         cursor = match.index + match[0].length
       }
@@ -936,7 +1038,7 @@ body[data-ds-dark-theme] .orch-code-head { border-bottom-color:var(--dsw-alias-b
       const {
         message, translate, onDispatch, onCopy, onCopyBlock, copiedBlockKey,
         dispatching, dispatched, copied, canDispatch, isLastAssistant, onRegenerate, regenerating,
-        dispatchTitle, handoffAttachments,
+        dispatchTitle, handoffAttachments, send,
       } = props
       const attachments = Array.isArray(message.attachments) ? message.attachments : []
       return h('div', { className: 'orch-msg', 'data-role': message.role },
@@ -958,6 +1060,7 @@ body[data-ds-dark-theme] .orch-code-head { border-bottom-color:var(--dsw-alias-b
             copiedKey: copiedBlockKey,
             onCopy: onCopyBlock,
             translate,
+            send,
           }))),
         h('div', { className: 'orch-meta' },
           message.role === 'assistant' && message.model
@@ -1026,6 +1129,9 @@ body[data-ds-dark-theme] .orch-code-head { border-bottom-color:var(--dsw-alias-b
       const [copiedBlockKey, setCopiedBlockKey] = useState('')
       const [dispatchingId, setDispatchingId] = useState('')
       const [dispatchedId, setDispatchedId] = useState('')
+      const [pendingSend, setPendingSend] = useState(null)
+      const [sendingBlock, setSendingBlock] = useState('')
+      const [sentBlocks, setSentBlocks] = useState({})
       const [editingId, setEditingId] = useState('')
       const [editingTitle, setEditingTitle] = useState('')
       const [pendingDeleteId, setPendingDeleteId] = useState('')
@@ -1044,6 +1150,7 @@ body[data-ds-dark-theme] .orch-code-head { border-bottom-color:var(--dsw-alias-b
       const rootRef = useRef(null)
       const scrollRef = useRef(null)
       const commitRenameRef = useRef('')
+      const sendingRef = useRef('')
       const sendRef = useRef(null)
       const textareaRef = useRef(null)
       const stopRef = useRef(null)
@@ -1152,6 +1259,7 @@ body[data-ds-dark-theme] .orch-code-head { border-bottom-color:var(--dsw-alias-b
             limits: data.limits ?? {},
             paths: data.paths ?? {},
             sessionContext: data.sessionContext ?? null,
+            worker: data.worker ?? null,
             contextPercent: data.contextPercent ?? data.sessionContext?.percent ?? null,
             contextThreshold: data.contextThreshold ?? 70,
           })
@@ -1728,6 +1836,77 @@ body[data-ds-dark-theme] .orch-code-head { border-bottom-color:var(--dsw-alias-b
       }, [copyText])
 
       /**
+       * Open the inline approval step for one Prompt card.
+       *
+       * Nothing reaches the worker session until the user approves, so a stray
+       * click on a card cannot dispatch a prompt by itself.
+       */
+      const onAskSend = useCallback((blockKey, text, target) => {
+        if (sendingRef.current !== '') return
+        setPendingSend({ blockKey, text, target })
+        setError('')
+        setNote('')
+      }, [])
+
+      /** Dismiss the inline approval without sending anything. */
+      const onCancelSend = useCallback(() => setPendingSend(null), [])
+
+      /** Let a sent Prompt card be sent again after its sent state clears. */
+      const onSendAgain = useCallback((blockKey) => {
+        setSentBlocks((current) => {
+          if (current[blockKey] === undefined) return current
+          const next = { ...current }
+          delete next[blockKey]
+          return next
+        })
+      }, [])
+
+      /**
+       * Send an approved Prompt card to the worker session.
+       *
+       * `dispatch_prompt` resolves the active worker session for the workspace,
+       * or creates one when no session is active, and reports the Session it
+       * actually used so the card can name the destination.
+       */
+      const onConfirmSend = useCallback(async (blockKey, text, target) => {
+        if (sendingRef.current !== '') return
+        const workspaceId = boot?.workspace?.path
+        if (typeof workspaceId !== 'string' || workspaceId === '') {
+          setError(translate('error.noWorkspace'))
+          return
+        }
+        sendingRef.current = blockKey
+        setSendingBlock(blockKey)
+        setPendingSend({ blockKey, text, target })
+        setError('')
+        setNote('')
+        try {
+          const data = await call({
+            op: 'dispatch_prompt',
+            workspaceId,
+            promptText: text,
+            target,
+            sessionId,
+            activeSessionId: getActiveSessionId?.(),
+          })
+          if (data.ok === false) throw new Error(data.error ?? 'the prompt was not accepted')
+          const title = typeof data.sessionTitle === 'string' && data.sessionTitle !== ''
+            ? data.sessionTitle
+            : translate('send.activeFallback')
+          setSentBlocks(current => ({ ...current, [blockKey]: { title, sessionId: data.sessionId ?? '', target } }))
+          setPendingSend(null)
+          setNote(translate('note.sentPrompt', { title }))
+          // The pushed prompt changes the worker's context reading.
+          void bootstrap()
+        } catch (cause) {
+          setError(failureText(cause, translate))
+        } finally {
+          sendingRef.current = ''
+          setSendingBlock('')
+        }
+      }, [boot?.workspace?.path, bootstrap, getActiveSessionId, sessionId, translate])
+
+      /**
        * Dispatch one orchestrator reply to the workspace worker.
        *
        * The Host decides whether the prompt can stay in the current session or
@@ -1792,6 +1971,23 @@ body[data-ds-dark-theme] .orch-code-head { border-bottom-color:var(--dsw-alias-b
       const dispatchTitle = contextPercent === null
         ? translate('action.dispatchHint')
         : translate('action.dispatchHintCtx', { percent: contextPercent })
+      // Prompt-card dispatch state: the confirmation names the worker Session
+      // the panel is docked in, and the sent state keeps a stray second click
+      // from repeating the dispatch until "Send again" clears it.
+      const promptSend = {
+        enabled: ui.mode === 'workspace'
+          && boot?.workspace != null
+          && typeof sessionId === 'string'
+          && sessionId !== '',
+        pending: pendingSend,
+        sendingBlock,
+        sentBlocks,
+        activeSessionTitle: boot?.worker?.title ?? translate('send.activeFallback'),
+        onAsk: onAskSend,
+        onConfirm: onConfirmSend,
+        onCancel: onCancelSend,
+        onAgain: onSendAgain,
+      }
       const railCollapsed = railAuto || ui.railOpen === false
       const canCreateWorkspace = projectForm !== null && projectForm.name.trim() !== '' && projectForm.parent.trim() !== ''
 
@@ -2158,6 +2354,7 @@ body[data-ds-dark-theme] .orch-code-head { border-bottom-color:var(--dsw-alias-b
               dispatched: dispatchedId === message.id,
               dispatchTitle,
               handoffAttachments,
+              send: promptSend,
               onCopy,
               onCopyBlock,
               onDispatch,

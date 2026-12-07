@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Orchestrator",
-    "description": "在右侧边栏中加入 Orchestrator AI 对话面板。Workspace 模式为每个项目保留一条连续会话，并为该项目的 Orchestrator 提供只读检查工具：read、glob、grep 以及 git status/diff/log，因此它可以直接回答结构、代码与仓库状态的问题，而不必先起草提示词。所有工具都被限制在工作区根目录内，不能写入、编辑、删除、暂存或提交。每条回复都提供“发送到左侧会话”，用于把需要执行的改动交给当前工作会话。Idea 模式提供与工作区无关的想法线程、可折叠列表和“提升为工作区”。会话保存在 ~/.dsh/orchestrator 下。关闭该插件即可移除标签页并停止所有模型请求。",
+    "description": "在右侧边栏中加入 Orchestrator AI 对话面板。Workspace 模式为每个项目保留一条连续会话，并为该项目的 Orchestrator 提供只读检查工具：read、glob、grep 以及 git status/diff/log，因此它可以直接回答结构、代码与仓库状态的问题，而不必先起草提示词。所有工具都被限制在工作区根目录内，不能写入、编辑、删除、暂存或提交。每条回复都提供“发送到左侧会话”，用于把需要执行的改动交给当前工作会话。Idea 模式提供与工作区无关的想法线程、可折叠列表和“提升为工作区”。会话保存在 ~/.dsh/orchestrator 下。关闭该插件即可移除标签页并停止所有模型请求。 fenced 提示词卡片新增“发送到工作会话”：发送前先在卡片内确认目标会话，另有“新建会话”选项用于干净的上下文窗口。",
     "detail": "docs/DETAIL.md"
   }
 }

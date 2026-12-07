@@ -156,6 +156,7 @@ async function respond(ctx, log, store, running, config, req, res) {
         paths: { projectsRoot: defaultProjectsRoot() },
         workspaceOpen: workspace === undefined ? false : store.isWorkspaceOpen(workspace.path),
         sessionContext: contextUsage(services, body.sessionId ?? body.activeSessionId),
+        worker: resolveSessionSummary(services, body.sessionId ?? body.activeSessionId) ?? null,
         contextPercent: contextUsage(services, body.sessionId ?? body.activeSessionId)?.percent ?? null,
         contextThreshold: clampInteger(config.contextThreshold, 1, 100, DEFAULT_CONFIG.contextThreshold),
       })
@@ -240,6 +241,77 @@ async function respond(ctx, log, store, running, config, req, res) {
         threshold,
         reason,
         workspaceId: workspace?.path ?? null,
+      })
+      return
+    }
+    case 'dispatch_prompt': {
+      const promptText = typeof body.promptText === 'string' ? body.promptText.trim() : ''
+      if (promptText === '') {
+        sendJson(res, 400, { ok: false, error: 'empty prompt' })
+        return
+      }
+      const target = body.target === 'new' ? 'new' : body.target === 'active' ? 'active' : ''
+      if (target === '') {
+        sendJson(res, 400, { ok: false, error: 'target must be "active" or "new"' })
+        return
+      }
+      // A Prompt card may only be dispatched to the workspace the panel shows;
+      // naming another workspace never widens that scope.
+      const workspace = await resolveWorkspaceById(services, body.workspaceId)
+      if (workspace === undefined) {
+        sendJson(res, 400, { ok: false, error: 'workspaceId does not match an open workspace' })
+        return
+      }
+      const selected = await resolveWorkspace(services, body.sessionId, body.activeSessionId)
+      if (selected !== undefined && selected.path !== workspace.path) {
+        sendJson(res, 400, { ok: false, error: 'the prompt does not belong to the selected workspace' })
+        return
+      }
+      const controller = services.sessionController
+      if (controller === undefined) {
+        sendJson(res, 503, { ok: false, error: 'the session controller is not mounted in this profile' })
+        return
+      }
+
+      let sessionId
+      if (target === 'active') {
+        // The on-screen worker is the best reading of "active"; without one,
+        // the most recently used Session in the workspace wins.
+        sessionId = await resolveActiveWorkerSession(services, workspace, [body.sessionId, body.activeSessionId])
+      }
+      let created = false
+      try {
+        if (sessionId === undefined) {
+          const record = workspaceRecord(services, workspace.path)
+          const value = await controller.create(record === undefined
+            ? { cwd: workspace.path }
+            : { workspaceId: record.id })
+          sessionId = value.sessionId
+          created = true
+        }
+        await controller.prompt({
+          requestId: randomUUID(),
+          sessionId,
+          mode: 'queue',
+          content: [{ type: 'text', text: promptText.slice(0, MAX_MESSAGE_CHARS) }],
+        }, new AbortController().signal)
+      } catch (error) {
+        sendJson(res, 200, {
+          ok: false,
+          target,
+          sessionId: sessionId ?? null,
+          created,
+          error: messageOf(error),
+        })
+        return
+      }
+      sendJson(res, 200, {
+        ok: true,
+        sessionId,
+        sessionTitle: sessionTitleOf(services, sessionId, workspace.name),
+        target,
+        created,
+        workspaceId: workspace.path,
       })
       return
     }
@@ -790,6 +862,106 @@ async function sessionDirectory(services, sessionId) {
   } catch {
     return undefined
   }
+}
+
+/**
+ * Resolve the workspace a dispatch names, by registry identity or directory.
+ *
+ * The id may be the durable `WorkspaceId` the registry assigns or the canonical
+ * directory the Client already holds. A profile that mounts no registry rows can
+ * still dispatch by an existing absolute directory; the selected-workspace check
+ * in the caller narrows that to the workspace actually on screen.
+ * @param services - lazily read Host services.
+ * @param workspaceId - registry id or workspace directory from the Client.
+ * @returns the resolved workspace, or undefined when it cannot be resolved.
+ */
+async function resolveWorkspaceById(services, workspaceId) {
+  if (typeof workspaceId !== 'string' || workspaceId.trim() === '') return undefined
+  const requested = workspaceId.trim()
+  const registered = safeCall(() => services.workspaceRegistry?.list())
+  const entries = Array.isArray(registered) ? registered : []
+  const known = entries.find(entry => String(entry?.id) === requested)
+    ?? entries.find(entry => typeof entry?.path === 'string'
+      && (entry.path === requested || safeRealpath(entry.path) === safeRealpath(requested)))
+  if (known !== undefined) {
+    const path = typeof known.path === 'string' ? safeRealpath(known.path) : ''
+    if (path === '') return undefined
+    return {
+      key: path,
+      path,
+      name: firstString(known.title) ?? basename(path) ?? path,
+      registryId: firstString(known.id),
+    }
+  }
+  if (isAbsolute(requested) === false) return undefined
+  const path = safeRealpath(requested)
+  try {
+    if (!statSync(path).isDirectory()) return undefined
+  } catch {
+    return undefined
+  }
+  return { key: path, path, name: basename(path) ?? path, registryId: undefined }
+}
+
+/**
+ * Pick the worker Session a dispatch should join.
+ *
+ * The on-screen Session the Client reports wins when its directory is the
+ * workspace, because that is the session the user is watching. Failing that,
+ * `ctx.sessionController.list` returns Sessions ordered by activity, so the
+ * first workspace match is the most recently used one. The durable workspace
+ * account is the last fallback for a profile without a Session list.
+ * @param services - lazily read Host services.
+ * @param workspace - the resolved target workspace.
+ * @param hints - Client-reported Session ids, best first.
+ * @returns the active Session id, or undefined when the workspace has none.
+ */
+async function resolveActiveWorkerSession(services, workspace, hints) {
+  const seen = new Set()
+  for (const hint of hints) {
+    if (typeof hint !== 'string' || hint === '' || seen.has(hint)) continue
+    seen.add(hint)
+    const found = await sessionDirectory(services, hint)
+    if (found !== undefined && safeRealpath(found) === workspace.path) return hint
+  }
+  const controller = services.sessionController
+  if (controller !== undefined && typeof controller.list === 'function') {
+    try {
+      const value = await controller.list({}, new AbortController().signal)
+      const items = Array.isArray(value?.items) ? value.items : []
+      for (const item of items) {
+        const id = firstString(item?.sessionId, item?.id)
+        if (id === undefined || seen.has(id)) continue
+        seen.add(id)
+        const cwd = firstString(item?.cwd)
+        if (cwd === undefined || safeRealpath(cwd) !== workspace.path) continue
+        return id
+      }
+    } catch {
+      // An unmounted list or a failed read falls through to the workspace account.
+    }
+  }
+  const record = workspaceRecord(services, workspace.path)
+  for (const id of Array.isArray(record?.sessionIds) ? record.sessionIds : []) {
+    if (typeof id !== 'string' || id === '' || seen.has(id)) continue
+    seen.add(id)
+    const found = await sessionDirectory(services, id)
+    if (found !== undefined && safeRealpath(found) === workspace.path) return id
+  }
+  return undefined
+}
+
+/**
+ * Read one Session's display title, falling back to the workspace name.
+ * @param services - lazily read Host services.
+ * @param sessionId - Session to describe.
+ * @param fallback - title used when the Session is cold or still untitled.
+ * @returns a non-empty title.
+ */
+function sessionTitleOf(services, sessionId, fallback) {
+  const session = safeCall(() => services.sessions?.get(sessionId))
+  if (session === undefined || session === null) return fallback
+  return firstString(safeCall(() => services.sessionTitle?.get(session)?.title)) ?? fallback
 }
 
 /**
