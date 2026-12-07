@@ -88,6 +88,9 @@ window.__ModuleLoader__.load({
       'attach.tooLarge': '{name} is larger than 4 MB and was skipped.',
       'attach.tooMany': 'At most 6 attachments per message.',
       'attach.unreadable': '{name} could not be read.',
+      'attach.empty': '"{name}" is empty and was skipped.',
+      'attach.preparing': 'Preparing attachments…',
+      'attach.preparingShort': 'Preparing…',
       'action.regenerateBusy': 'Regenerating…',
       'rail.title': 'Ideas',
       'rail.show': 'Show ideas',
@@ -198,6 +201,9 @@ window.__ModuleLoader__.load({
       'attach.tooLarge': '{name} 超过 4 MB，已跳过。',
       'attach.tooMany': '每条消息最多 6 个附件。',
       'attach.unreadable': '无法读取 {name}。',
+      'attach.empty': '“{name}”是空文件，已跳过。',
+      'attach.preparing': '正在准备附件…',
+      'attach.preparingShort': '准备中…',
       'action.regenerateBusy': '重新生成中…',
       'rail.title': '想法',
       'rail.show': '显示想法',
@@ -430,6 +436,7 @@ body[data-ds-dark-theme] .orch-code-confirm { border-bottom-color:var(--dsw-alia
 .orch-chip:active:not(:disabled) { background:var(--dsw-alias-interactive-bg-active); }
 .orch-chip:disabled { opacity:.55; cursor:default; }
 .orch-attach { display:flex; flex-wrap:wrap; align-items:center; gap:6px; padding:0 0 6px; }
+.orch-attach-preparing { display:flex; align-items:center; gap:6px; padding:2px 0 6px; font-size:11px; color:var(--dsw-alias-label-tertiary); }
 .orch-attach-chip { position:relative; display:inline-flex; align-items:center; gap:7px; min-width:0; max-width:100%; padding:4px 24px 4px 4px; border-radius:8px; border:1px solid var(--dsw-alias-border-l1); background:var(--dsw-alias-bg-layer-2); }
 .orch-attach-chip--compact { padding-right:6px; }
 .orch-attach-thumb { flex:0 0 auto; width:48px; height:48px; object-fit:cover; border-radius:6px; background:var(--dsw-alias-bg-layer-1); }
@@ -637,15 +644,22 @@ body[data-ds-dark-theme] .orch-code-confirm { border-bottom-color:var(--dsw-alia
 
     /**
      * Read one picked, pasted, or dropped file into a queued attachment.
+     *
+     * The read itself starts on the first `await`, so the caller must start
+     * every file's read before it drops its reference to the browser File.
+     * An empty result is refused here: a queued attachment without bytes would
+     * otherwise reach the Host as `data:image/png;base64,` and fail much later
+     * with a message that cannot name the file.
      * @param file - browser File/Blob.
-     * @returns the queue item, or null when it is too large.
+     * @returns the queue item.
      */
     async function readAttachment(file) {
+      const name = typeof file.name === 'string' && file.name !== '' ? file.name : 'attachment'
       const buffer = await file.arrayBuffer()
       const bytes = new Uint8Array(buffer)
       const mimeType = typeof file.type === 'string' && file.type !== '' ? file.type : 'application/octet-stream'
-      const data = bytesToBase64(bytes)
-      const name = typeof file.name === 'string' && file.name !== '' ? file.name : 'attachment'
+      const data = bytes.length === 0 ? '' : bytesToBase64(bytes)
+      if (data === '') throw new Error(`"${name}" is empty (0 bytes)`)
       const isImage = /^image\//i.test(mimeType)
       return {
         id: `att_${makeId()}`,
@@ -693,6 +707,36 @@ body[data-ds-dark-theme] .orch-code-confirm { border-bottom-color:var(--dsw-alia
         mimeType: attachment.mimeType,
         size: attachment.size,
         ...(typeof attachment.path === 'string' ? { path: attachment.path } : {}),
+      }
+    }
+
+    /**
+     * Turn one queued attachment into the wire fields the Host accepts.
+     *
+     * Images normally travel as a data URL; an item that lost its data URL
+     * falls back to its base64 bytes so a send never carries an empty payload.
+     * @param attachment - queued attachment.
+     * @returns the wire attachment, or null when it holds no bytes.
+     */
+    function toWireAttachment(attachment) {
+      const name = typeof attachment.name === 'string' && attachment.name !== '' ? attachment.name : 'attachment'
+      const rawData = typeof attachment.data === 'string' ? attachment.data : ''
+      const dataUrl = typeof attachment.dataUrl === 'string' ? attachment.dataUrl : ''
+      const fromDataUrl = dataUrl.startsWith('data:') && dataUrl.includes(',')
+        ? dataUrl.slice(dataUrl.indexOf(',') + 1)
+        : ''
+      const fromData = rawData.startsWith('data:') && rawData.includes(',')
+        ? rawData.slice(rawData.indexOf(',') + 1)
+        : rawData
+      const base64 = fromData !== '' ? fromData : fromDataUrl
+      if (base64 === '') return null
+      return {
+        name,
+        mimeType: attachment.mimeType,
+        size: attachment.size,
+        ...(attachment.isImage === true && fromDataUrl !== ''
+          ? { dataUrl }
+          : { data: base64 }),
       }
     }
 
@@ -1141,10 +1185,13 @@ body[data-ds-dark-theme] .orch-code-confirm { border-bottom-color:var(--dsw-alia
       const [overflowMenu, setOverflowMenu] = useState(false)
       const [modelMenu, setModelMenu] = useState(false)
       const [attachmentQueue, setAttachmentQueue] = useState([])
+      const [preparingAttachments, setPreparingAttachments] = useState(0)
       const [dragging, setDragging] = useState(false)
       const [projectForm, setProjectForm] = useState(null)
       const [creatingProject, setCreatingProject] = useState(false)
       const abortRef = useRef(null)
+      const attachmentQueueRef = useRef([])
+      const attachmentWorkRef = useRef(Promise.resolve())
       const fileRef = useRef(null)
       const modelRef = useRef(null)
       const rootRef = useRef(null)
@@ -1161,6 +1208,19 @@ body[data-ds-dark-theme] .orch-code-confirm { border-bottom-color:var(--dsw-alia
       const setPresentation = useCallback((patch) => {
         writeUi(patch)
         setUi(current => ({ ...current, ...patch }))
+      }, [])
+
+      /**
+       * Replace the attachment queue in one place.
+       *
+       * The ref mirrors the state so a submit that ran while reads were still
+       * finishing sees the merged queue instead of a stale render snapshot.
+       * @param update - next array, or a function of the current one.
+       */
+      const updateAttachmentQueue = useCallback((update) => {
+        const next = typeof update === 'function' ? update(attachmentQueueRef.current) : update
+        attachmentQueueRef.current = next
+        setAttachmentQueue(next)
       }, [])
 
       /**
@@ -1195,35 +1255,51 @@ body[data-ds-dark-theme] .orch-code-confirm { border-bottom-color:var(--dsw-alia
 
       /**
        * Add picked, pasted, or dropped files to the queue.
+       *
+       * Every read starts synchronously, before the picking handler resets the
+       * file input, and the files are read concurrently. A read that produces
+       * no bytes is refused by filename instead of being queued as an empty
+       * data URL; the merge is chained so a submit can await it.
        * @param files - iterable of browser Files.
+       * @returns when the batch has been merged into the queue.
        */
-      const queueFiles = useCallback(async (files) => {
+      const queueFiles = useCallback((files) => {
         const list = Array.from(files ?? []).filter(Boolean)
-        if (list.length === 0) return
-        const queued = []
+        if (list.length === 0) return Promise.resolve()
+        const accepted = list.slice(0, MAX_ATTACHMENTS)
         const problems = []
-        for (const file of list.slice(0, MAX_ATTACHMENTS)) {
+        if (list.length > MAX_ATTACHMENTS) problems.push(translate('attach.tooMany'))
+        const jobs = accepted.map((file) => {
           if (typeof file.size === 'number' && file.size > MAX_ATTACHMENT_BYTES) {
             problems.push(translate('attach.tooLarge', { name: file.name ?? 'file' }))
-            continue
+            return Promise.resolve(null)
           }
-          try {
-            queued.push(await readAttachment(file))
-          } catch {
-            problems.push(translate('attach.unreadable', { name: file.name ?? 'file' }))
+          setPreparingAttachments(count => count + 1)
+          return readAttachment(file)
+            .catch((cause) => {
+              const key = cause instanceof Error && /is empty/i.test(cause.message)
+                ? 'attach.empty'
+                : 'attach.unreadable'
+              problems.push(translate(key, { name: file.name ?? 'attachment' }))
+              return null
+            })
+            .finally(() => setPreparingAttachments(count => Math.max(0, count - 1)))
+        })
+        const work = attachmentWorkRef.current.then(async () => {
+          const queued = (await Promise.all(jobs)).filter(Boolean)
+          if (queued.length > 0) {
+            updateAttachmentQueue(current => [...current, ...queued].slice(-MAX_ATTACHMENTS))
           }
-        }
-        if (queued.length > 0) {
-          setAttachmentQueue(current => [...current, ...queued].slice(-MAX_ATTACHMENTS))
-        }
-        if (list.length > MAX_ATTACHMENTS) problems.push(translate('attach.tooMany'))
-        if (problems.length > 0) setError(problems.join(' '))
-      }, [translate])
+          if (problems.length > 0) setError(problems.join(' '))
+        })
+        attachmentWorkRef.current = work.catch(() => {})
+        return attachmentWorkRef.current
+      }, [translate, updateAttachmentQueue])
 
       /** Remove one queued attachment. */
       const removeAttachment = useCallback((id) => {
-        setAttachmentQueue(current => current.filter(item => item.id !== id))
-      }, [])
+        updateAttachmentQueue(current => current.filter(item => item.id !== id))
+      }, [updateAttachmentQueue])
 
       /**
        * Opening the tab in a workspace records it as open there.
@@ -1452,7 +1528,7 @@ body[data-ds-dark-theme] .orch-code-confirm { border-bottom-color:var(--dsw-alia
         const restoreAttachments = () => {
           if (accepted || options.restoreAttachments !== true || Array.isArray(options.sentAttachments) === false) return
           if (options.sentAttachments.length === 0) return
-          setAttachmentQueue((current) => {
+          updateAttachmentQueue((current) => {
             const present = new Set(current.map(item => item.id))
             const missing = options.sentAttachments.filter(item => present.has(item.id) === false)
             return missing.length === 0 ? current : [...missing, ...current]
@@ -1466,7 +1542,7 @@ body[data-ds-dark-theme] .orch-code-confirm { border-bottom-color:var(--dsw-alia
               setThread(current => (current !== null && current.id === sentThreadId ? frame.thread : current))
               if (options.clearAttachments === true) {
                 const sentIds = new Set((options.sentAttachments ?? []).map(item => item.id).filter(Boolean))
-                setAttachmentQueue(current => (sentIds.size === 0
+                updateAttachmentQueue(current => (sentIds.size === 0
                   ? []
                   : current.filter(item => sentIds.has(item.id) === false)))
               }
@@ -1514,7 +1590,7 @@ body[data-ds-dark-theme] .orch-code-confirm { border-bottom-color:var(--dsw-alia
           setLive('')
           setActivity('')
         }
-      }, [translate])
+      }, [translate, updateAttachmentQueue])
 
       /**
        * Send one prompt into the visible thread.
@@ -1528,21 +1604,26 @@ body[data-ds-dark-theme] .orch-code-confirm { border-bottom-color:var(--dsw-alia
           return
         }
         const text = String(rawText ?? '').trim()
-        if (text === '' && attachmentQueue.length === 0) return
+        // A send can fire from the button, Enter, or a quick action while a
+        // picked/pasted batch is still being encoded. Wait for that batch, then
+        // read the queue through its ref so the merged attachments are the ones
+        // that travel rather than an earlier render snapshot.
+        await attachmentWorkRef.current
+        const queue = attachmentQueueRef.current
+        if (text === '' && queue.length === 0) return
+        const outgoing = []
+        for (const item of queue) {
+          const wire = toWireAttachment(item)
+          if (wire === null) {
+            setError(translate('attach.empty', { name: item.name ?? 'attachment' }))
+            return
+          }
+          outgoing.push(wire)
+        }
         if (options.clearDraft !== false) {
           setDraft('')
           resizeComposer(textareaRef.current, '')
         }
-        const outgoing = attachmentQueue.map(item => ({
-          name: item.name,
-          mimeType: item.mimeType,
-          size: item.size,
-          // Images travel as a data URL so the Host can normalize them into a
-          // multimodal image reference without carrying the bytes twice.
-          ...(item.isImage === true && typeof item.dataUrl === 'string'
-            ? { dataUrl: item.dataUrl }
-            : { data: item.data }),
-        }))
         await runTurn({
           op: 'send',
           threadId: thread.id,
@@ -1556,9 +1637,9 @@ body[data-ds-dark-theme] .orch-code-confirm { border-bottom-color:var(--dsw-alia
           restoreDraft: options.restoreDraft !== false,
           clearAttachments: outgoing.length > 0,
           restoreAttachments: outgoing.length > 0,
-          sentAttachments: attachmentQueue.slice(),
+          sentAttachments: queue.slice(),
         })
-      }, [attachmentQueue, getActiveSessionId, resizeComposer, runTurn, sessionId, streaming, thread, translate])
+      }, [getActiveSessionId, resizeComposer, runTurn, sessionId, streaming, thread, translate])
 
       /** Send the composer draft. */
       const onSend = useCallback(() => { void submitText(draft) }, [draft, submitText])
@@ -2458,12 +2539,29 @@ body[data-ds-dark-theme] .orch-code-confirm { border-bottom-color:var(--dsw-alia
         ? translate('footer.context', { percent: contextPercent })
         : null
 
-      /** Read picked files and reset the input so the same file can be re-picked. */
+      /**
+       * Read picked files, then reset the input so the same file can be re-picked.
+       *
+       * The reset waits for every read to finish: clearing the input earlier
+       * can release the browser File handles of files that have not been opened
+       * yet, which is how a large second screenshot ends up as empty bytes.
+       */
       const onFilesPicked = (event) => {
-        const files = event?.target?.files
-        void queueFiles(files)
-        if (event?.target !== undefined) event.target.value = ''
+        const target = event?.target
+        void queueFiles(target?.files).finally(() => {
+          if (target !== undefined) target.value = ''
+        })
       }
+
+      const attachmentPreparing = preparingAttachments === 0
+        ? null
+        : h('div', {
+          className: 'orch-attach-preparing',
+          role: 'status',
+          'aria-live': 'polite',
+        },
+        h('span', { className: 'orch-spinner orch-spinner--sm', 'aria-hidden': 'true' }),
+        translate('attach.preparing'))
 
       const attachmentStrip = attachmentQueue.length === 0
         ? null
@@ -2525,9 +2623,12 @@ body[data-ds-dark-theme] .orch-code-confirm { border-bottom-color:var(--dsw-alia
               type: 'button',
               className: 'orch-send',
               ref: sendRef,
-              disabled: canSend === false || (draft.trim() === '' && attachmentQueue.length === 0),
+              'data-preparing': preparingAttachments > 0 ? 'true' : undefined,
+              disabled: canSend === false
+                || preparingAttachments > 0
+                || (draft.trim() === '' && attachmentQueue.length === 0),
               onClick: onSend,
-            }, translate('action.send'))))
+            }, preparingAttachments > 0 ? translate('attach.preparingShort') : translate('action.send'))))
 
       const composer = h('div', {
         className: 'orch-composer',
@@ -2552,6 +2653,7 @@ body[data-ds-dark-theme] .orch-code-confirm { border-bottom-color:var(--dsw-alia
       },
         status,
         utilityBar,
+        attachmentPreparing,
         attachmentStrip,
         h('textarea', {
           ref: textareaRef,

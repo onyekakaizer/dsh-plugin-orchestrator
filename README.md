@@ -205,6 +205,12 @@ The composer accepts any file, not only images:
   `×` remove control. Up to six files, four megabytes each. An image can be sent with no text,
   and the strip clears only after the Host accepts the message; a failed send keeps the chips
   and restores the draft.
+- Every selected or pasted batch is read and base64-encoded before Send can fire. The file input
+  is reset only after its reads finish, so a second large screenshot cannot lose its browser File
+  handle mid-batch, and a send that races a pending read waits for the batch instead of submitting
+  a partial payload. While a batch is reading, the composer shows `Preparing attachments…` and
+  Send is disabled. A zero-byte file is refused by name and never queued as an empty data URL;
+  the Host names the failing file if an empty payload still arrives.
 - In the sent transcript, image thumbnails and file chips sit inside the user bubble above its
   text, so the screenshot and prompt read as one message.
 - Uploads are stored under `<DSH_HOME>/orchestrator/attachments/` with their name, media type,

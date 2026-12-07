@@ -630,6 +630,93 @@ await test('a handoff forwards the attachment paths', async () => {
 
 /* ------------------------------------------------------- clear thread -- */
 
+await test('two large screenshots are stored together and both reach the model', async () => {
+  const first = Buffer.alloc(882 * 1024, 0x41)
+  const second = Buffer.alloc(1024 * 1024, 0x42)
+  attachmentRequests.length = 0
+  const { frames } = await attachHost.post({
+    op: 'send',
+    threadId: attachThread,
+    text: 'compare these two screenshots',
+    sessionId: 'session-a1',
+    attachments: [
+      { name: 'first-shot.png', mimeType: 'image/png', dataUrl: `data:image/png;base64,${first.toString('base64')}` },
+      { name: 'second-shot.png', mimeType: 'image/png', dataUrl: `data:image/png;base64,${second.toString('base64')}` },
+    ],
+  })
+  const done = frames.find(frame => frame.type === 'done')
+  assert(done !== undefined, `the two-screenshot send failed: ${JSON.stringify(frames.at(-1))}`)
+  const userMessage = [...done.thread.messages].reverse()
+    .find(message => message.role === 'user' && Array.isArray(message.attachments) && message.attachments.length === 2)
+  assert(userMessage !== undefined, 'the two screenshots were not stored on one user message')
+  const sizes = userMessage.attachments.map(attachment => attachment.size)
+  assert(sizes.includes(882 * 1024), `the first screenshot lost its size: ${sizes.join(',')}`)
+  assert(sizes.includes(1024 * 1024), `the second screenshot lost its size: ${sizes.join(',')}`)
+  for (const attachment of userMessage.attachments) {
+    assert(typeof attachment.dataUrl === 'string' && attachment.dataUrl.startsWith('data:image/png;base64,'),
+      `${attachment.name} has no preview data URL`)
+    assert(attachment.dataUrl.length > 1_000_000, `${attachment.name} preview is suspiciously short`)
+    const stored = await import('node:fs/promises').then(fs => fs.stat(attachment.path))
+    assert(stored.size === attachment.size, `${attachment.name} was written with the wrong length`)
+  }
+
+  const request = attachmentRequests.at(-1)
+  const images = request.messages.at(-1).content.filter(block => block.type === 'image')
+  assert(images.length === 2, `the model request carried ${images.length} image blocks`)
+  assert(images.every(block => typeof block.attachment?.attachmentId === 'string'),
+    'an image block lost its durable attachment reference')
+})
+
+await test('an empty attachment is refused with the filename that failed', async () => {
+  attachmentRequests.length = 0
+  const emptyUrl = await attachHost.post({
+    op: 'send',
+    threadId: attachThread,
+    text: 'empty image',
+    sessionId: 'session-a1',
+    attachments: [{ name: 'second-shot.png', mimeType: 'image/png', dataUrl: 'data:image/png;base64,' }],
+  })
+  assert(emptyUrl.json?.ok === false, 'a data URL with no payload was accepted')
+  assert(/second-shot\.png/.test(emptyUrl.json.error ?? ''), `the refusal did not name the file: ${emptyUrl.json.error}`)
+  assert(/empty/.test(emptyUrl.json.error ?? ''), `the refusal did not say the file was empty: ${emptyUrl.json.error}`)
+
+  const emptyData = await attachHost.post({
+    op: 'send',
+    threadId: attachThread,
+    text: 'empty file',
+    sessionId: 'session-a1',
+    attachments: [{ name: 'blank.txt', mimeType: 'text/plain', data: '' }],
+  })
+  assert(emptyData.json?.ok === false, 'an empty data field was accepted')
+  assert(/blank\.txt/.test(emptyData.json.error ?? ''), `the refusal did not name the file: ${emptyData.json.error}`)
+  assert(attachmentRequests.length === 0, 'a refused attachment still started a model request')
+})
+
+await test('the host accepts raw base64 and a data URL in either field', async () => {
+  attachmentRequests.length = 0
+  const textBytes = Buffer.from('field mismatch should still work', 'utf8')
+  const { frames } = await attachHost.post({
+    op: 'send',
+    threadId: attachThread,
+    text: 'normalize the fields',
+    sessionId: 'session-a1',
+    attachments: [
+      // A data URL in `data` and raw base64 in `dataUrl`.
+      { name: 'moved.png', mimeType: 'image/png', data: `data:image/png;base64,${pngBytes.toString('base64')}` },
+      { name: 'raw.txt', mimeType: 'text/plain', dataUrl: textBytes.toString('base64') },
+    ],
+  })
+  const done = frames.find(frame => frame.type === 'done')
+  assert(done !== undefined, `the mixed-field send failed: ${JSON.stringify(frames.at(-1))}`)
+  const userMessage = [...done.thread.messages].reverse()
+    .find(message => message.role === 'user' && Array.isArray(message.attachments) && message.attachments.length === 2)
+  assert(userMessage !== undefined, 'the mixed-field attachments were not stored')
+  const moved = userMessage.attachments.find(attachment => attachment.name === 'moved.png')
+  const raw = userMessage.attachments.find(attachment => attachment.name === 'raw.txt')
+  assert(moved?.size === pngBytes.length, `the data-URL field lost its bytes: ${moved?.size}`)
+  assert(raw?.size === textBytes.length, `the raw-base64 field lost its bytes: ${raw?.size}`)
+})
+
 await test('clear thread empties one thread and keeps the pane state and workspaces', async () => {
   const clearHome = join(home, 'clear-store')
   const attachments = join(clearHome, 'orchestrator', 'attachments')
@@ -1616,6 +1703,24 @@ function fakeFile(name, mimeType, bytes) {
   }
 }
 
+/** A fake File whose byte read stays pending until the test releases it. */
+function gatedFile(name, mimeType, bytes, gate) {
+  const file = fakeFile(name, mimeType, bytes)
+  const read = file.arrayBuffer
+  file.arrayBuffer = async () => {
+    await gate
+    return read()
+  }
+  return file
+}
+
+/** Deterministic non-zero bytes of a chosen length. */
+function largeBytes(size, seed) {
+  const bytes = new Uint8Array(size)
+  for (let index = 0; index < size; index += 1) bytes[index] = (index * 31 + seed) & 0xff
+  return bytes
+}
+
 const client = await mountClient()
 
 await test('the client subscribes to the mounted session', () => {
@@ -2251,6 +2356,141 @@ await test('New Session approval dispatches into a fresh session', async () => {
   const sent = findAllIn(codeClient.tree(), node => node.props?.className === 'orch-code-sent')[0]
   assert(sent !== undefined, 'the new-session dispatch gave no sent state')
   assert(String(textIn(sent)).includes('New worker session'), 'the sent state did not name the fresh session')
+})
+
+/* ----------------------------------- large attachments and read readiness -- */
+
+await test('two large screenshots are queued together and sent with full payloads', async () => {
+  const largeClient = await mountClient()
+  await largeClient.settle()
+  const firstBytes = largeBytes(882 * 1024, 7)
+  const secondBytes = largeBytes(1024 * 1024, 11)
+  const input = findAllIn(largeClient.tree(), node => node.type === 'input' && node.props?.type === 'file')[0]
+  input.props.onChange({
+    target: {
+      files: [
+        fakeFile('first-shot.png', 'image/png', firstBytes),
+        fakeFile('second-shot.png', 'image/png', secondBytes),
+      ],
+      value: '',
+    },
+  })
+  await new Promise(resolve => setTimeout(resolve, 80))
+  largeClient.render()
+  await largeClient.settle()
+
+  const chips = findAllIn(largeClient.tree(), node => node.props?.className === 'orch-attach-chip')
+  assert(chips.length === 2, `expected two queued screenshots, saw ${chips.length}`)
+  const thumbnails = findAllIn(largeClient.tree(), node => node.props?.className === 'orch-attach-thumb')
+  assert(thumbnails.length === 2, `expected two thumbnails, saw ${thumbnails.length}`)
+  for (const thumbnail of thumbnails) {
+    const payload = String(thumbnail.props.src).split(',')[1] ?? ''
+    assert(payload.length > 1_000_000, 'a queued screenshot has an empty data URL')
+  }
+
+  const textarea = findAllIn(largeClient.tree(), node => node.props?.className === 'orch-input')[0]
+  textarea.props.onChange({ target: { value: 'compare the screenshots' } })
+  await largeClient.settle()
+  const send = findAllIn(largeClient.tree(), node => node.props?.className === 'orch-send').at(-1)
+  assert(send.props.disabled === false, 'two finished screenshots could not be sent')
+  send.props.onClick()
+  await new Promise(resolve => setTimeout(resolve, 60))
+  largeClient.render()
+  await largeClient.settle()
+
+  const request = largeClient.sentMessages.at(-1)
+  assert(request !== undefined, 'the two-screenshot message never reached the host')
+  assert(Array.isArray(request.attachments) && request.attachments.length === 2,
+    `expected two wire attachments, saw ${request.attachments?.length}`)
+  const expected = new Map([
+    ['first-shot.png', firstBytes.byteLength],
+    ['second-shot.png', secondBytes.byteLength],
+  ])
+  for (const attachment of request.attachments) {
+    assert(String(attachment.dataUrl).startsWith('data:image/png;base64,'),
+      `${attachment.name} left without a data URL`)
+    const payload = String(attachment.dataUrl).split(',')[1] ?? ''
+    assert(payload !== '', `${attachment.name} sent an empty payload`)
+    assert(Buffer.from(payload, 'base64').length === expected.get(attachment.name),
+      `${attachment.name} sent ${Buffer.from(payload, 'base64').length} bytes instead of ${expected.get(attachment.name)}`)
+  }
+  assert(findAllIn(largeClient.tree(), node => node.props?.className === 'orch-error').length === 0,
+    'a two-screenshot send produced an error banner')
+})
+
+await test('submitting while attachments are still reading waits for them', async () => {
+  const slowClient = await mountClient()
+  await slowClient.settle()
+  let releaseFirst
+  let releaseSecond
+  const firstGate = new Promise((resolve) => { releaseFirst = resolve })
+  const secondGate = new Promise((resolve) => { releaseSecond = resolve })
+
+  const textarea = findAllIn(slowClient.tree(), node => node.props?.className === 'orch-input')[0]
+  textarea.props.onChange({ target: { value: 'send while reading' } })
+  await slowClient.settle()
+
+  const input = findAllIn(slowClient.tree(), node => node.type === 'input' && node.props?.type === 'file')[0]
+  input.props.onChange({
+    target: {
+      files: [
+        gatedFile('slow-one.png', 'image/png', largeBytes(16 * 1024, 3), firstGate),
+        gatedFile('slow-two.png', 'image/png', largeBytes(16 * 1024, 5), secondGate),
+      ],
+      value: '',
+    },
+  })
+  await new Promise(resolve => setTimeout(resolve, 5))
+  slowClient.render()
+  await slowClient.settle()
+
+  const preparing = findAllIn(slowClient.tree(), node => node.props?.className === 'orch-attach-preparing')
+  assert(preparing.length === 1, 'the composer shows no preparing indicator')
+  assert(String(textIn(preparing[0])).includes('attach.preparing'), 'the preparing indicator has no label')
+  const send = findAllIn(slowClient.tree(), node => node.props?.className === 'orch-send').at(-1)
+  assert(send.props.disabled === true, 'Send stayed enabled while attachments were still reading')
+  assert(String(textIn(send)).includes('attach.preparingShort'), 'Send does not show that it is preparing')
+
+  send.props.onClick()
+  await new Promise(resolve => setTimeout(resolve, 25))
+  slowClient.render()
+  await slowClient.settle()
+  assert(slowClient.sentMessages.length === 0, 'Send fired before the attachment reads finished')
+
+  releaseFirst()
+  releaseSecond()
+  await new Promise(resolve => setTimeout(resolve, 60))
+  slowClient.render()
+  await slowClient.settle()
+
+  const request = slowClient.sentMessages.at(-1)
+  assert(request !== undefined, 'the waiting send never reached the host')
+  assert(request.attachments?.length === 2, `the waiting send carried ${request.attachments?.length} attachments`)
+  for (const attachment of request.attachments) {
+    const payload = String(attachment.dataUrl ?? '').split(',')[1] ?? ''
+    assert(payload !== '', `${attachment.name} was sent with an empty payload`)
+  }
+  assert(findAllIn(slowClient.tree(), node => node.props?.className === 'orch-error').length === 0,
+    'the waiting send produced an error banner')
+})
+
+await test('an empty file is refused by filename and never queued', async () => {
+  const zeroClient = await mountClient()
+  await zeroClient.settle()
+  const input = findAllIn(zeroClient.tree(), node => node.type === 'input' && node.props?.type === 'file')[0]
+  input.props.onChange({
+    target: { files: [fakeFile('zero.png', 'image/png', new Uint8Array(0))], value: '' },
+  })
+  await new Promise(resolve => setTimeout(resolve, 20))
+  zeroClient.render()
+  await zeroClient.settle()
+
+  assert(findAllIn(zeroClient.tree(), node => node.props?.className === 'orch-attach-chip').length === 0,
+    'a zero-byte file was queued')
+  const error = findAllIn(zeroClient.tree(), node => node.props?.className === 'orch-error')[0]
+  assert(error !== undefined, 'a zero-byte file produced no error')
+  assert(String(textIn(error)).includes('attach.empty'), `unexpected error: ${textIn(error)}`)
+  assert(String(textIn(error)).includes('zero.png'), `the error did not name the file: ${textIn(error)}`)
 })
 
 if (failures.length === 0) {

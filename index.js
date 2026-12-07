@@ -1041,6 +1041,28 @@ function sanitizeAttachmentName(value) {
 }
 
 /**
+ * Extract the base64 bytes from either wire field.
+ *
+ * `data` and `dataUrl` may each carry raw base64 or a complete data URL; the
+ * Client sends images as the latter and other files as the former, but a field
+ * mix-up or an older queue shape must not decode to nothing. Whitespace and the
+ * `;base64,` prefix are tolerated.
+ * @param item - one wire attachment.
+ * @returns the first non-empty base64 payload, or an empty string.
+ */
+function attachmentBase64(item) {
+  for (const value of [item.data, item.dataUrl]) {
+    if (typeof value !== 'string') continue
+    const trimmed = value.trim()
+    if (trimmed === '') continue
+    const comma = trimmed.startsWith('data:') ? trimmed.indexOf(',') : -1
+    const payload = (comma >= 0 ? trimmed.slice(comma + 1) : trimmed).replace(/\s+/g, '')
+    if (payload !== '') return payload
+  }
+  return ''
+}
+
+/**
  * Persist one message's attachments inside the plugin's own store.
  *
  * Images also become durable references through `ctx.attachments`, which is what
@@ -1061,26 +1083,27 @@ async function saveAttachments(store, ctx, items) {
   const saved = []
   for (const item of items) {
     if (isRecord(item) === false) throw new Error('an attachment is malformed')
+    const name = sanitizeAttachmentName(item.name)
+    const rawData = typeof item.data === 'string' ? item.data : ''
     const incomingUrl = typeof item.dataUrl === 'string' ? item.dataUrl : ''
-    const data = typeof item.data === 'string' && item.data !== ''
-      ? item.data
-      : incomingUrl.startsWith('data:') && incomingUrl.includes(',')
-        ? incomingUrl.slice(incomingUrl.indexOf(',') + 1)
-        : ''
-    if (data === '') throw new Error('an attachment is empty')
+    const data = attachmentBase64(item)
+    if (data === '') throw new Error(`"${name}" is empty (no bytes were sent)`)
+    if (/^[A-Za-z0-9+/]+={0,2}$/.test(data) === false) {
+      throw new Error(`"${name}" is not valid base64`)
+    }
     let bytes
     try {
       bytes = Buffer.from(data, 'base64')
     } catch {
-      throw new Error('an attachment is not valid base64')
+      throw new Error(`"${name}" is not valid base64`)
     }
-    if (bytes.length === 0) throw new Error('an attachment is empty')
+    if (bytes.length === 0) throw new Error(`"${name}" is empty (0 bytes)`)
     if (bytes.length > MAX_ATTACHMENT_BYTES) {
-      throw new Error(`"${sanitizeAttachmentName(item.name)}" is larger than ${Math.round(MAX_ATTACHMENT_BYTES / 1024 / 1024)} MB`)
+      throw new Error(`"${name}" is larger than ${Math.round(MAX_ATTACHMENT_BYTES / 1024 / 1024)} MB`)
     }
-    const name = sanitizeAttachmentName(item.name)
     const declaredType = firstString(item.mimeType)
       ?? /^data:([^;,]+)/i.exec(incomingUrl)?.[1]
+      ?? /^data:([^;,]+)/i.exec(rawData)?.[1]
     const mimeType = typeof declaredType === 'string' && declaredType !== ''
       ? declaredType.slice(0, 120)
       : 'application/octet-stream'
