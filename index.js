@@ -444,18 +444,22 @@ async function respond(ctx, log, store, running, config, req, res) {
         return
       }
       const text = typeof body.text === 'string' ? body.text.trim().slice(0, MAX_MESSAGE_CHARS) : ''
-      if (text === '') {
+      const incomingAttachments = Array.isArray(body.attachments) ? body.attachments : []
+      if (text === '' && incomingAttachments.length === 0) {
         sendJson(res, 400, { ok: false, error: 'empty message' })
         return
       }
       let attachments = []
       try {
-        attachments = await saveAttachments(store, ctx, body.attachments)
+        attachments = await saveAttachments(store, ctx, incomingAttachments)
       } catch (error) {
         sendJson(res, 400, { ok: false, error: messageOf(error) })
         return
       }
-      await streamReply(ctx, log, store, running, config, services, thread, body, text, res, {
+      // An image can stand alone. Keep a short transcript line so history turns
+      // and title derivation still have a user message to anchor to.
+      const promptText = text === '' ? 'See the attached files.' : text
+      await streamReply(ctx, log, store, running, config, services, thread, body, promptText, res, {
         appendUser: true,
         attachments,
       })
@@ -873,7 +877,7 @@ function sanitizeAttachmentName(value) {
  * workspace.
  * @param store - thread store owning the attachments directory.
  * @param ctx - Host context carrying the attachment service.
- * @param items - wire attachments (`name`, `mimeType`, `data` as base64).
+ * @param items - wire attachments (`name`, `mimeType`, and `data` base64 or a `dataUrl`).
  * @returns stored attachment records for the message.
  */
 async function saveAttachments(store, ctx, items) {
@@ -885,7 +889,12 @@ async function saveAttachments(store, ctx, items) {
   const saved = []
   for (const item of items) {
     if (isRecord(item) === false) throw new Error('an attachment is malformed')
-    const data = typeof item.data === 'string' ? item.data : ''
+    const incomingUrl = typeof item.dataUrl === 'string' ? item.dataUrl : ''
+    const data = typeof item.data === 'string' && item.data !== ''
+      ? item.data
+      : incomingUrl.startsWith('data:') && incomingUrl.includes(',')
+        ? incomingUrl.slice(incomingUrl.indexOf(',') + 1)
+        : ''
     if (data === '') throw new Error('an attachment is empty')
     let bytes
     try {
@@ -898,8 +907,10 @@ async function saveAttachments(store, ctx, items) {
       throw new Error(`"${sanitizeAttachmentName(item.name)}" is larger than ${Math.round(MAX_ATTACHMENT_BYTES / 1024 / 1024)} MB`)
     }
     const name = sanitizeAttachmentName(item.name)
-    const mimeType = typeof item.mimeType === 'string' && item.mimeType !== ''
-      ? item.mimeType.slice(0, 120)
+    const declaredType = firstString(item.mimeType)
+      ?? /^data:([^;,]+)/i.exec(incomingUrl)?.[1]
+    const mimeType = typeof declaredType === 'string' && declaredType !== ''
+      ? declaredType.slice(0, 120)
       : 'application/octet-stream'
     const id = `att_${randomUUID()}`
     const filePath = join(directory, `${id}-${name}`)
@@ -971,7 +982,15 @@ async function attachmentContent(text, attachments) {
     lines.push(`- ${attachment.name} (${attachment.mimeType}, ${sizeLabel}) saved at ${attachment.path} — binary or unreadable, read it from that path if needed.`)
   }
   if (blocks.length === 0) blocks.push({ type: 'text', text: '' })
-  blocks[0] = { type: 'text', text: `${blocks[0].text}${lines.join('\n')}` }
+  // Keep exactly one leading text block beside the image blocks. A bare
+  // image-only prompt still needs this text part for the provider schema.
+  const attachmentLines = lines.join('\n')
+  const textBlock = blocks.find(block => block.type === 'text')
+  if (textBlock === undefined) {
+    blocks.unshift({ type: 'text', text: attachmentLines.trimStart() })
+  } else {
+    textBlock.text = `${textBlock.text}${attachmentLines}`
+  }
   return blocks
 }
 

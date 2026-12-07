@@ -356,7 +356,7 @@ await test('a message with mixed attachments persists them and shows them to the
     text: 'summarize these',
     sessionId: 'session-a1',
     attachments: [
-      { name: 'screenshot.png', mimeType: 'image/png', data: pngBytes.toString('base64') },
+      { name: 'screenshot.png', mimeType: 'image/png', dataUrl: `data:image/png;base64,${pngBytes.toString('base64')}` },
       { name: 'notes.txt', mimeType: 'text/plain', data: textBytes.toString('base64') },
     ],
   })
@@ -386,6 +386,38 @@ await test('a message with mixed attachments persists them and shows them to the
   assert(textBlock.text.includes('hello from the attached notes'), 'the text attachment was not inlined')
   assert(textBlock.text.includes('screenshot.png'), 'the image was not described')
   assert(imageBlock !== undefined && imageBlock.attachment.attachmentId === 'img-1', 'the image block was not attached')
+  assert(imageBlock.attachment.mediaType === 'image/png', 'the image block lost its media type')
+
+  const stored = JSON.parse(await readFile(join(dshHome, 'orchestrator', 'threads.v1.json'), 'utf8'))
+  const storedThread = Object.values(stored.threads).find(thread => thread.id === attachThread)
+  assert(storedThread !== undefined, 'the attachment thread was not written to threads.v1.json')
+  const storedUser = [...storedThread.messages].reverse().find(message => message.role === 'user' && message.attachments)
+  assert(storedUser !== undefined, 'the user attachment message was not persisted')
+  assert(storedUser.attachments.some(item => item.dataUrl?.startsWith('data:image/png;base64,')),
+    'the persisted user message kept no image preview')
+})
+
+await test('an image can be sent without text and still reaches the model as text plus image', async () => {
+  imageSaves.length = 0
+  attachmentRequests.length = 0
+  const { frames } = await attachHost.post({
+    op: 'send',
+    threadId: attachThread,
+    text: '',
+    sessionId: 'session-a1',
+    attachments: [{ name: 'only.png', mimeType: 'image/png', dataUrl: `data:image/png;base64,${pngBytes.toString('base64')}` }],
+  })
+  const done = frames.find(frame => frame.type === 'done')
+  assert(done !== undefined, `the image-only send failed: ${JSON.stringify(frames.at(-1))}`)
+  const userMessage = [...done.thread.messages].reverse().find(message => message.role === 'user')
+  assert(userMessage.text === 'See the attached files.', `unexpected image-only text: ${userMessage.text}`)
+  assert(userMessage.attachments?.length === 1, 'the image-only message kept no attachment')
+
+  const request = attachmentRequests.at(-1)
+  const content = request.messages.at(-1).content
+  assert(content[0]?.type === 'text', 'the multimodal request does not start with a text part')
+  assert(content.some(block => block.type === 'image' && block.attachment?.attachmentId === 'img-1'),
+    'the image-only prompt reached the model without an image block')
 })
 
 await test('attachments are optional and absent by default', async () => {
@@ -1168,6 +1200,7 @@ async function mountClient(options = {}) {
   const sentMessages = []
   const state = {
     holdFactory: null,
+    failNextSend: false,
     thread: {
       id: 'th-1',
       mode: 'workspace',
@@ -1206,6 +1239,10 @@ async function mountClient(options = {}) {
     if (body.op === 'workspaceState') return json({ ok: true, workspaceId: '/Users/demo/project', open: true })
     if (body.op === 'workspaceOpen') return json({ ok: true, workspaceId: '/Users/demo/project', open: body.open === true })
     if (body.op === 'setModel') return json({ ok: true, thread: state.thread })
+    if (body.op === 'send' && state.failNextSend) {
+      state.failNextSend = false
+      return json({ ok: false, error: 'the send failed' }, 500)
+    }
     if (body.op === 'send' || body.op === 'onboarding') {
       if (body.op === 'send') sentMessages.push(body)
       const userMessage = {
@@ -1223,8 +1260,11 @@ async function mountClient(options = {}) {
               size: attachment.size ?? 10,
               path: `/Users/demo/.dsh/orchestrator/attachments/att-${index}-${attachment.name}`,
               isImage: /^image\//.test(attachment.mimeType),
-              ...(attachment.mimeType === 'image/png'
-                ? { dataUrl: `data:image/png;base64,${attachment.data ?? ''}` }
+              ...(/^image\//.test(attachment.mimeType)
+                ? {
+                  dataUrl: attachment.dataUrl
+                    ?? `data:${attachment.mimeType};base64,${attachment.data ?? ''}`,
+                }
                 : {}),
             })),
           }
@@ -1322,11 +1362,19 @@ async function mountClient(options = {}) {
   // The slot inject callback builds the real props; replay it with the fake session.
   injected.sessionId = 'session-1'
   let tree
+  // Stable props keep useCallback/useEffect identities stable across the fake
+  // renderer's re-renders, matching the real slot host.
+  const translate = (key, params) => (params === undefined
+    ? key
+    : `${key}(${Object.entries(params).map(([k, v]) => `${k}=${String(v)}`).join(',')})`)
+  const openWorkspace = async () => {}
+  const getActiveSessionId = () => sidebar.mountedSession
+  const markPaneOpen = () => {}
   const render = () => {
     cursor = 0
     queuedEffects = []
     const queued = queuedEffects
-    tree = panel.component({ sessionId: 'session-1', translate: (key, params) => (params === undefined ? key : `${key}(${Object.entries(params).map(([k, v]) => `${k}=${String(v)}`).join(',')})`), openWorkspace: async () => {}, getActiveSessionId: () => sidebar.mountedSession, markPaneOpen: () => {} })
+    tree = panel.component({ sessionId: 'session-1', translate, openWorkspace, getActiveSessionId, markPaneOpen })
     dirty = false
     for (const effect of queued) effect()
   }
@@ -1356,6 +1404,8 @@ async function mountClient(options = {}) {
     tree: () => tree,
     /** Make the next streamed answer hold its tail until the returned resolver runs. */
     holdNextStream(factory) { state.holdFactory = factory },
+    /** Make the next send fail before acceptance. */
+    failNextSend() { state.failNextSend = true },
   }
 }
 
@@ -1505,12 +1555,88 @@ await test('sending carries the queued files and clears the strip', async () => 
     `expected two attachments on the wire, saw ${request.attachments?.length}`)
   const names = request.attachments.map(item => item.name)
   assert(names.includes('shot.png') && names.includes('notes.txt'), `unexpected attachments: ${names.join(',')}`)
+  const imagePayload = request.attachments.find(item => item.mimeType === 'image/png')
+  assert(typeof imagePayload?.dataUrl === 'string' && imagePayload.dataUrl.startsWith('data:image/png;base64,'),
+    'the image left the composer without its data URL')
   assert(findAllIn(client.tree(), node => node.props?.className === 'orch-attach-chip').length === 0,
     'the queued strip was not cleared after sending')
 
-  const bubbleChips = findAllIn(client.tree(), node => node.props?.className === 'orch-attach orch-attach--bubble')
-  assert(bubbleChips.length >= 1, 'the sent message rendered no attachment chips')
-  console.log('  bubble chips:', textIn(bubbleChips[0]))
+  const userRows = findAllIn(client.tree(), node => node.props?.className === 'orch-msg' && node.props?.['data-role'] === 'user')
+  const bubble = findAllIn(userRows.at(-1), node => node.props?.className === 'orch-bubble')[0]
+  assert(bubble !== undefined, 'the sent user bubble is missing')
+  const attachIndex = bubble.children.findIndex(child => child?.props?.className === 'orch-bubble-attach')
+  const bodyIndex = bubble.children.findIndex(child => child?.props?.className === 'orch-bubble-body')
+  assert(attachIndex >= 0 && bodyIndex >= 0 && attachIndex < bodyIndex,
+    'the attachment block is not above the message text inside the bubble')
+  const thumbnail = findAllIn(bubble, node => node.type === 'img' && node.props?.className === 'orch-attach-thumb')[0]
+  assert(thumbnail !== undefined, 'the sent bubble rendered no image thumbnail')
+  assert(String(thumbnail.props.src).startsWith('data:image/png;base64,'), 'the bubble thumbnail lost its preview')
+})
+
+await test('an image can be sent without text and renders above the bubble text', async () => {
+  client.sentMessages.length = 0
+  const input = findAllIn(client.tree(), node => node.type === 'input' && node.props?.type === 'file')[0]
+  input.props.onChange({
+    target: { files: [fakeFile('image-only.png', 'image/png', new Uint8Array([0x89, 0x50, 0x4e, 0x47]))], value: '' },
+  })
+  await new Promise(resolve => setTimeout(resolve, 20))
+  client.render()
+  await client.settle()
+
+  const send = findAllIn(client.tree(), node => node.props?.className === 'orch-send').at(-1)
+  assert(send !== undefined, 'the send control is missing')
+  assert(send.props.disabled === false, 'an image with no text cannot be sent')
+  send.props.onClick()
+  await new Promise(resolve => setTimeout(resolve, 30))
+  client.render()
+  await client.settle()
+
+  const request = client.sentMessages.at(-1)
+  assert(request !== undefined, 'the image-only message never reached the host')
+  assert(request.text === 'See the attached files.', `unexpected fallback text: ${request.text}`)
+  assert(request.attachments.length === 1, 'the image-only message carried no attachment')
+  assert(String(request.attachments[0].dataUrl).startsWith('data:image/png;base64,'),
+    'the image-only payload lost its data URL')
+
+  const userRows = findAllIn(client.tree(), node => node.props?.className === 'orch-msg' && node.props?.['data-role'] === 'user')
+  const bubble = findAllIn(userRows.at(-1), node => node.props?.className === 'orch-bubble')[0]
+  const attachIndex = bubble.children.findIndex(child => child?.props?.className === 'orch-bubble-attach')
+  const bodyIndex = bubble.children.findIndex(child => child?.props?.className === 'orch-bubble-body')
+  assert(attachIndex >= 0 && attachIndex < bodyIndex, 'the image-only thumbnail is not above the text')
+  assert(findAllIn(bubble, node => node.type === 'img').length === 1, 'the image-only bubble has no thumbnail')
+})
+
+await test('a failed send keeps the composer attachments and restores the draft', async () => {
+  client.failNextSend()
+  const input = findAllIn(client.tree(), node => node.type === 'input' && node.props?.type === 'file')[0]
+  input.props.onChange({
+    target: { files: [fakeFile('retry.png', 'image/png', new Uint8Array([0x89, 0x50, 0x4e, 0x47]))], value: '' },
+  })
+  await new Promise(resolve => setTimeout(resolve, 20))
+  client.render()
+  await client.settle()
+
+  const textarea = findAllIn(client.tree(), node => node.props?.className === 'orch-input')[0]
+  textarea.props.onChange({ target: { value: 'retry this image' } })
+  await client.settle()
+  const send = findAllIn(client.tree(), node => node.props?.className === 'orch-send').at(-1)
+  send.props.onClick()
+  await new Promise(resolve => setTimeout(resolve, 40))
+  client.render()
+  await client.settle()
+
+  assert(findAllIn(client.tree(), node => node.props?.className === 'orch-attach-chip').length === 1,
+    'the failed send lost the queued attachment')
+  const restored = findAllIn(client.tree(), node => node.props?.className === 'orch-input')[0]
+  assert(restored.props.value === 'retry this image', `the failed send did not restore the draft: ${restored.props.value}`)
+  const error = findAllIn(client.tree(), node => node.props?.className === 'orch-error')[0]
+  assert(error !== undefined, 'the failed send produced no error banner')
+
+  const remove = findAllIn(client.tree(), node => node.props?.className === 'orch-attach-remove')[0]
+  if (remove !== undefined) {
+    remove.props.onClick()
+    await client.settle()
+  }
 })
 
 await test('the overflow menu can clear the thread without touching the pane state', async () => {

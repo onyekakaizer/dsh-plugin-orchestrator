@@ -305,6 +305,8 @@ window.__ModuleLoader__.load({
 .orch-msg[data-role="user"] .orch-bubble { align-self:flex-end; margin-left:auto; max-width:82%; background:var(--dsw-alias-bg-layer-2); border:1px solid var(--dsw-alias-border-l1); border-bottom-right-radius:5px; }
 .orch-msg[data-role="assistant"] .orch-bubble { align-self:flex-start; margin-right:auto; max-width:88%; background:var(--dsw-alias-bg-layer-1); border:1px solid var(--dsw-alias-border-l1); border-bottom-left-radius:5px; }
 body[data-ds-dark-theme] .orch-msg[data-role="assistant"] .orch-bubble { border-color:var(--dsw-alias-border-l2-darkmode-thin); }
+.orch-bubble-attach { display:flex; flex-wrap:wrap; align-items:flex-start; gap:6px; margin:0 0 8px; }
+.orch-bubble-body { display:block; }
 .orch-text { display:block; }
 .orch-md { display:block; }
 .orch-md > * + * { margin-top:8px; }
@@ -390,7 +392,6 @@ body[data-ds-dark-theme] .orch-code-head { border-bottom-color:var(--dsw-alias-b
 .orch-chip:active:not(:disabled) { background:var(--dsw-alias-interactive-bg-active); }
 .orch-chip:disabled { opacity:.55; cursor:default; }
 .orch-attach { display:flex; flex-wrap:wrap; align-items:center; gap:6px; padding:0 0 6px; }
-.orch-attach--bubble { padding:0 0 6px; }
 .orch-attach-chip { position:relative; display:inline-flex; align-items:center; gap:7px; min-width:0; max-width:100%; padding:4px 24px 4px 4px; border-radius:8px; border:1px solid var(--dsw-alias-border-l1); background:var(--dsw-alias-bg-layer-2); }
 .orch-attach-chip--compact { padding-right:6px; }
 .orch-attach-thumb { flex:0 0 auto; width:48px; height:48px; object-fit:cover; border-radius:6px; background:var(--dsw-alias-bg-layer-1); }
@@ -937,22 +938,27 @@ body[data-ds-dark-theme] .orch-code-head { border-bottom-color:var(--dsw-alias-b
         dispatching, dispatched, copied, canDispatch, isLastAssistant, onRegenerate, regenerating,
         dispatchTitle, handoffAttachments,
       } = props
+      const attachments = Array.isArray(message.attachments) ? message.attachments : []
       return h('div', { className: 'orch-msg', 'data-role': message.role },
-        Array.isArray(message.attachments) && message.attachments.length > 0
-          ? h('div', { className: 'orch-attach orch-attach--bubble' },
-            message.attachments.map(attachment => h(AttachmentChip, {
+        h('div', { className: 'orch-bubble', 'data-streaming': 'false' },
+          attachments.length > 0
+            ? h('div', {
+              className: 'orch-bubble-attach',
+              role: 'list',
+              'aria-label': translate('action.attach'),
+            }, attachments.map(attachment => h(AttachmentChip, {
               key: attachment.id ?? attachment.path ?? attachment.name,
               attachment,
               translate,
               compact: true,
             })))
-          : null,
-        h('div', { className: 'orch-bubble', 'data-streaming': 'false' }, renderBody(message.text, {
-          messageId: message.id,
-          copiedKey: copiedBlockKey,
-          onCopy: onCopyBlock,
-          translate,
-        })),
+            : null,
+          h('div', { className: 'orch-bubble-body' }, renderBody(message.text, {
+            messageId: message.id,
+            copiedKey: copiedBlockKey,
+            onCopy: onCopyBlock,
+            translate,
+          }))),
         h('div', { className: 'orch-meta' },
           message.role === 'assistant' && message.model
             ? h('span', { className: 'orch-meta-model' }, `${message.provider ?? ''}/${message.model}`)
@@ -1327,18 +1333,35 @@ body[data-ds-dark-theme] .orch-code-head { border-bottom-color:var(--dsw-alias-b
         setStreaming(true)
         const controller = new globalThis.AbortController()
         abortRef.current = controller
+        let accepted = false
         /** Apply a frame only while the thread that opened the stream is still the one addressed. */
         const keep = (frame) => frame !== undefined && frame.thread !== undefined && frame.thread.id === sentThreadId
         const restoreDraft = () => {
           if (options.restoreDraft !== true || typeof options.text !== 'string') return
           setDraft(current => (current === '' ? options.text : current))
         }
+        /** A failed send must keep the chips the composer had before the attempt. */
+        const restoreAttachments = () => {
+          if (accepted || options.restoreAttachments !== true || Array.isArray(options.sentAttachments) === false) return
+          if (options.sentAttachments.length === 0) return
+          setAttachmentQueue((current) => {
+            const present = new Set(current.map(item => item.id))
+            const missing = options.sentAttachments.filter(item => present.has(item.id) === false)
+            return missing.length === 0 ? current : [...missing, ...current]
+          })
+        }
         try {
           await stream(request, {
             onAccepted: (frame) => {
+              accepted = true
               if (keep(frame) === false) return
               setThread(current => (current !== null && current.id === sentThreadId ? frame.thread : current))
-              if (options.clearAttachments === true) setAttachmentQueue([])
+              if (options.clearAttachments === true) {
+                const sentIds = new Set((options.sentAttachments ?? []).map(item => item.id).filter(Boolean))
+                setAttachmentQueue(current => (sentIds.size === 0
+                  ? []
+                  : current.filter(item => sentIds.has(item.id) === false)))
+              }
             },
             onDelta: (chunk) => setLive(current => current + chunk),
             onTool: (frame) => setActivity(typeof frame.label === 'string' && frame.label !== '' ? frame.label : frame.name),
@@ -1357,6 +1380,7 @@ body[data-ds-dark-theme] .orch-code-head { border-bottom-color:var(--dsw-alias-b
               setActivity('')
               // Give the text back so a failed request is never a lost prompt.
               restoreDraft()
+              restoreAttachments()
             },
           }, controller.signal)
         } catch (cause) {
@@ -1364,6 +1388,7 @@ body[data-ds-dark-theme] .orch-code-head { border-bottom-color:var(--dsw-alias-b
           if (!aborted) {
             setError(failureText(cause, translate))
             restoreDraft()
+            restoreAttachments()
           }
           // A stopped answer still lands on the Host as a partial message; give
           // the writer a moment to finish before re-reading it.
@@ -1404,7 +1429,11 @@ body[data-ds-dark-theme] .orch-code-head { border-bottom-color:var(--dsw-alias-b
           name: item.name,
           mimeType: item.mimeType,
           size: item.size,
-          data: item.data,
+          // Images travel as a data URL so the Host can normalize them into a
+          // multimodal image reference without carrying the bytes twice.
+          ...(item.isImage === true && typeof item.dataUrl === 'string'
+            ? { dataUrl: item.dataUrl }
+            : { data: item.data }),
         }))
         await runTurn({
           op: 'send',
@@ -1418,8 +1447,10 @@ body[data-ds-dark-theme] .orch-code-head { border-bottom-color:var(--dsw-alias-b
           text,
           restoreDraft: options.restoreDraft !== false,
           clearAttachments: outgoing.length > 0,
+          restoreAttachments: outgoing.length > 0,
+          sentAttachments: attachmentQueue.slice(),
         })
-      }, [getActiveSessionId, resizeComposer, runTurn, sessionId, streaming, thread, translate])
+      }, [attachmentQueue, getActiveSessionId, resizeComposer, runTurn, sessionId, streaming, thread, translate])
 
       /** Send the composer draft. */
       const onSend = useCallback(() => { void submitText(draft) }, [draft, submitText])
@@ -2297,7 +2328,7 @@ body[data-ds-dark-theme] .orch-code-head { border-bottom-color:var(--dsw-alias-b
               type: 'button',
               className: 'orch-send',
               ref: sendRef,
-              disabled: canSend === false || draft.trim() === '',
+              disabled: canSend === false || (draft.trim() === '' && attachmentQueue.length === 0),
               onClick: onSend,
             }, translate('action.send'))))
 

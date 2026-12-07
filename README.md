@@ -178,8 +178,11 @@ The composer accepts any file, not only images:
   while a drag is over them.
 - Queued files appear as a horizontal strip above the textarea: a 48 px thumbnail for images, an
   extension badge (`TXT`, `PDF`, `JSON`, …) with name and size for everything else, each with a
-  `×` remove control. The strip clears when the message is accepted. Up to six files, four
-  megabytes each.
+  `×` remove control. Up to six files, four megabytes each. An image can be sent with no text,
+  and the strip clears only after the Host accepts the message; a failed send keeps the chips
+  and restores the draft.
+- In the sent transcript, image thumbnails and file chips sit inside the user bubble above its
+  text, so the screenshot and prompt read as one message.
 - Uploads are stored under `<DSH_HOME>/orchestrator/attachments/` with their name, media type,
   size, path and — for images — a `data:` URL for the chip. Nothing is written into a workspace.
 - The model receives images as multimodal image blocks and text/code/log content inline (each
