@@ -220,13 +220,18 @@ const ignoreLines = new Set(gitignore.split('\n').map(line => line.trim()))
 const requiredIgnores = ['.reset-backup/', '.plugin-manager/']
 const missingIgnores = requiredIgnores.filter(entry => ignoreLines.has(entry) === false)
 const trackedFiles = spawnSync('git', ['-C', ROOT, 'ls-files'], { encoding: 'utf8' })
-const trackedBackups = typeof trackedFiles.stdout === 'string'
+// A real empty listing is a pass, but a run that never produced one is not:
+// git can be missing, or ROOT can sit outside any checkout. Keep that apart
+// from "ran and listed nothing" so the half is reported as skipped, not clean.
+const gitRan = trackedFiles.status === 0 && typeof trackedFiles.stdout === 'string'
+const trackedBackups = gitRan
   ? trackedFiles.stdout.split('\n').filter(path => path.startsWith('.reset-backup/'))
   : []
 check('runtime artifacts stay ignored', missingIgnores.length === 0 && trackedBackups.length === 0,
   [
     missingIgnores.length > 0 ? `.gitignore must contain ${missingIgnores.join(', ')}` : '',
     trackedBackups.length > 0 ? `tracked backup paths: ${trackedBackups.join(', ')}` : '',
+    gitRan === false ? 'not a git checkout; tracked-backup assertion skipped' : '',
   ].filter(part => part !== '').join('; '))
 
 // -------------------------------------------------------------- reporting --
@@ -235,7 +240,10 @@ if (process.argv.includes('--json')) {
   process.stdout.write(`${JSON.stringify({ ok: problems.length === 0, checks, problems }, null, 2)}\n`)
 } else {
   for (const entry of checks) {
-    process.stdout.write(`${entry.ok ? '  ok  ' : ' fail '} ${entry.name}${entry.ok ? '' : ` — ${entry.detail ?? ''}`}\n`)
+    const detail = entry.ok
+      ? (entry.detail ? ` — ${entry.detail}` : '')
+      : ` — ${entry.detail ?? ''}`
+    process.stdout.write(`${entry.ok ? '  ok  ' : ' fail '} ${entry.name}${detail}\n`)
   }
   process.stdout.write(
     problems.length === 0
