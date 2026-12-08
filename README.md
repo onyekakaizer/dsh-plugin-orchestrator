@@ -319,7 +319,8 @@ npm run check
 `npm run check` (also `npx dsh-plugin verify` once the package is installed) validates the
 manifest, the bundle patch, locale resources, the detail document and its preview, the icon,
 both JavaScript halves, the Host export contract, the Client module-loader contract, the
-absence of literal colors, and that every copy key the panel uses exists in the dictionary.
+absence of literal colors, that the runtime artifact folders stay ignored, and that every
+copy key the panel uses exists in the dictionary.
 It exits non-zero on the first failing category and prints every check.
 
 ## Layout
