@@ -210,6 +210,25 @@ const usedKeys = new Set([...client.matchAll(/translate\('([^']+)'\)/g)].map(mat
 const missingKeys = [...usedKeys].filter(key => !englishKeys.has(key))
 check('client copy keys resolve', missingKeys.length === 0, `missing dictionary keys: ${missingKeys.join(', ')}`)
 
+// ------------------------------------------------------ runtime artifacts --
+
+// `.reset-backup/` and `.plugin-manager/` hold local runtime state, so they must
+// stay ignored, and no backup file may be tracked. Asserting both here keeps a
+// `.gitignore` edit from silently re-adding them to the package.
+const gitignore = await readFile(join(ROOT, '.gitignore'), 'utf8').catch(() => '')
+const ignoreLines = new Set(gitignore.split('\n').map(line => line.trim()))
+const requiredIgnores = ['.reset-backup/', '.plugin-manager/']
+const missingIgnores = requiredIgnores.filter(entry => ignoreLines.has(entry) === false)
+const trackedFiles = spawnSync('git', ['-C', ROOT, 'ls-files'], { encoding: 'utf8' })
+const trackedBackups = typeof trackedFiles.stdout === 'string'
+  ? trackedFiles.stdout.split('\n').filter(path => path.startsWith('.reset-backup/'))
+  : []
+check('runtime artifacts stay ignored', missingIgnores.length === 0 && trackedBackups.length === 0,
+  [
+    missingIgnores.length > 0 ? `.gitignore must contain ${missingIgnores.join(', ')}` : '',
+    trackedBackups.length > 0 ? `tracked backup paths: ${trackedBackups.join(', ')}` : '',
+  ].filter(part => part !== '').join('; '))
+
 // -------------------------------------------------------------- reporting --
 
 if (process.argv.includes('--json')) {

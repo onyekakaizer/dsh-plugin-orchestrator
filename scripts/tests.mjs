@@ -2240,6 +2240,12 @@ await test('a Prompt card offers Send to Worker and New Session beside Copy', ()
   assert(promptButtons.some(button => button.props['aria-label'] === 'send.worker'), 'the Send to Worker control is missing')
   assert(promptButtons.some(button => button.props['aria-label'] === 'send.newSession'), 'the New Session control is missing')
   assert(String(textIn(promptButtons[0])).includes('send.worker'), 'the Send to Worker label is missing')
+  const head = findAllIn(cards[0], node => node.props?.className === 'orch-code-head')[0]
+  assert(head !== undefined, 'the Prompt card has no header row')
+  assert(findAllIn(head, node => node.props?.className === 'orch-code-copy').length === 1,
+    'the Prompt card Copy control left the header row')
+  assert(findAllIn(head, node => String(node.props?.className ?? '').includes('orch-code-send')).length === 2,
+    'the dispatch controls left the Copy row')
   assert(sendButtons(cards[1]).length === 0, 'a plain code block offered a worker dispatch')
 })
 
