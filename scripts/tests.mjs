@@ -1446,6 +1446,7 @@ async function mountClient(options = {}) {
   const state = {
     holdFactory: null,
     failNextSend: false,
+    toolLabel: '',
     thread: {
       id: 'th-1',
       mode: 'workspace',
@@ -1521,8 +1522,11 @@ async function mountClient(options = {}) {
         messages: [...state.thread.messages, userMessage, { id: 'm-2', role: 'assistant', text: 'Done.', at: 3 }],
       }
       state.thread = nextThread
+      const toolLabel = state.toolLabel
+      state.toolLabel = ''
       const frames = [
         { type: 'accepted', userMessage, thread: nextThread },
+        ...(toolLabel === '' ? [] : [{ type: 'tool', name: 'demo', label: toolLabel }]),
         { type: 'delta', text: 'Done.' },
         { type: 'done', message: { id: 'm-2', role: 'assistant', text: 'Done.', at: 3 }, thread: nextThread },
       ]
@@ -1538,9 +1542,14 @@ async function mountClient(options = {}) {
             controllerRef = controller
             const encoder = new TextEncoder()
             controller.enqueue(encoder.encode(`${JSON.stringify(frames[0])}\n`))
+            let cursor = 1
+            while (cursor < frames.length && frames[cursor].type === 'tool') {
+              controller.enqueue(encoder.encode(`${JSON.stringify(frames[cursor])}\n`))
+              cursor += 1
+            }
             gate.then(() => {
               try {
-                for (const frame of frames.slice(1)) controller.enqueue(encoder.encode(`${JSON.stringify(frame)}\n`))
+                for (const frame of frames.slice(cursor)) controller.enqueue(encoder.encode(`${JSON.stringify(frame)}\n`))
                 controller.close()
               } catch {
                 /* the test stopped the turn before the gate opened */
@@ -1663,6 +1672,8 @@ async function mountClient(options = {}) {
     tree: () => tree,
     /** Make the next streamed answer hold its tail until the returned resolver runs. */
     holdNextStream(factory) { state.holdFactory = factory },
+    /** Give the next streamed turn one tool frame before its tail. */
+    nextTool(label) { state.toolLabel = label },
     /** Make the next send fail before acceptance. */
     failNextSend() { state.failNextSend = true },
   }
@@ -1961,7 +1972,7 @@ await test('the footer context indicator carries a session tooltip', async () =>
   assert(String(meta.props.title).startsWith('Session · '), `unexpected tooltip: ${meta.props.title}`)
 })
 
-await test('the running status renders a circular spinner until the turn lands', async () => {
+await test('the transcript activity line renders a circular spinner until the turn lands', async () => {
   client.render()
   await client.settle()
   let release
@@ -1979,21 +1990,61 @@ await test('the running status renders a circular spinner until the turn lands',
   client.render()
   await client.settle(5)
 
-  const running = findAllIn(client.tree(), node => node.props?.className === 'orch-run')[0]
-  assert(running !== undefined, 'the status area shows no running row while streaming')
-  assert(running.props['aria-busy'] === 'true', 'the running row is not exposed as busy')
-  assert(findAllIn(client.tree(), node => node.props?.className === 'orch-spinner').length >= 1,
-    'no circular spinner rendered while streaming')
+  const running = findAllIn(client.tree(), node => node.props?.className === 'orch-activity')[0]
+  assert(running !== undefined, 'the transcript shows no activity line while streaming')
+  assert(running.props['aria-busy'] === 'true', 'the activity line is not exposed as busy')
+  assert(findAllIn(client.tree(), node => String(node.props?.className ?? '').includes('orch-spinner')).length === 1,
+    'the activity line is not the only spinner rendered while streaming')
+  const composerShell = findAllIn(client.tree(), node => node.props?.className === 'orch-composer')[0]
+  assert(composerShell !== undefined, 'the composer is missing while streaming')
+  assert(findAllIn(composerShell, node => String(node.props?.className ?? '').includes('orch-spinner')).length === 0,
+    'the composer still renders an activity indicator')
+  assert(findAllIn(client.tree(), node => node.props?.className === 'orch-run').length === 0,
+    'the composer still renders a running pill')
   assert(String(textIn(running)).includes('status.working'), `unexpected running label: ${textIn(running)}`)
 
   release()
   await new Promise(resolve => setTimeout(resolve, 50))
   client.render()
   await client.settle()
+  assert(findAllIn(client.tree(), node => node.props?.className === 'orch-activity').length === 0,
+    'the activity line outlived the completed turn')
   assert(findAllIn(client.tree(), node => node.props?.className === 'orch-run').length === 0,
-    'the running row outlived the completed turn')
-  assert(findAllIn(client.tree(), node => node.props?.className === 'orch-spinner').length === 0,
+    'the composer rendered a running pill')
+  assert(findAllIn(client.tree(), node => String(node.props?.className ?? '').includes('orch-spinner')).length === 0,
     'the spinner outlived the completed turn')
+})
+
+await test('the transcript activity line shows the active tool label', async () => {
+  client.render()
+  await client.settle()
+  let release
+  client.holdNextStream(() => new Promise(resolve => { release = resolve }))
+  client.nextTool('Reading index.js')
+
+  const textarea = findAllIn(client.tree(), node => node.props?.className === 'orch-input')[0]
+  textarea.props.onChange({ target: { value: 'read the entry point' } })
+  await client.settle()
+  const send = findAllIn(client.tree(), node => node.props?.className === 'orch-send').at(-1)
+  send.props.onClick()
+
+  await new Promise(resolve => setTimeout(resolve, 25))
+  client.render()
+  await client.settle(5)
+
+  const running = findAllIn(client.tree(), node => node.props?.className === 'orch-activity')[0]
+  assert(running !== undefined, 'the transcript shows no activity line for a tool call')
+  assert(String(textIn(running)).includes('Reading index.js'),
+    `the activity line lost the tool label: ${textIn(running)}`)
+  assert(String(textIn(running)).includes('status.working') === false,
+    'the activity line fell back to the working label while a tool label was set')
+
+  release()
+  await new Promise(resolve => setTimeout(resolve, 50))
+  client.render()
+  await client.settle()
+  assert(findAllIn(client.tree(), node => node.props?.className === 'orch-activity').length === 0,
+    'the activity line outlived the completed turn')
 })
 
 await test('stopping a turn clears the spinner without waiting for the stream', async () => {
@@ -2011,7 +2062,7 @@ await test('stopping a turn clears the spinner without waiting for the stream', 
   client.render()
   await client.settle(5)
 
-  assert(findAllIn(client.tree(), node => node.props?.className === 'orch-spinner').length >= 1,
+  assert(findAllIn(client.tree(), node => String(node.props?.className ?? '').includes('orch-spinner')).length >= 1,
     'the spinner was not running before the stop')
   const stop = findAllIn(client.tree(), node => node.props?.className === 'orch-stop')[0]
   assert(stop !== undefined, 'the stop control is missing while streaming')
@@ -2020,12 +2071,164 @@ await test('stopping a turn clears the spinner without waiting for the stream', 
   client.render()
   await client.settle()
 
+  assert(findAllIn(client.tree(), node => node.props?.className === 'orch-activity').length === 0,
+    'the activity line survived the stop')
   assert(findAllIn(client.tree(), node => node.props?.className === 'orch-run').length === 0,
-    'the running row survived the stop')
-  assert(findAllIn(client.tree(), node => node.props?.className === 'orch-spinner').length === 0,
+    'the composer rendered a running pill after the stop')
+  assert(findAllIn(client.tree(), node => String(node.props?.className ?? '').includes('orch-spinner')).length === 0,
     'the spinner survived the stop')
   release()
   await new Promise(resolve => setTimeout(resolve, 50))
+})
+
+/* --------------------------------------------------- attachment preview -- */
+
+const previewDataUrl = 'data:image/png;base64,iVBORw0KGgo='
+const previewBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47])
+const previewClient = await mountClient({
+  messages: [
+    {
+      id: 'm-preview',
+      role: 'user',
+      text: 'attached files',
+      at: 1,
+      attachments: [
+        {
+          id: 'att-image',
+          name: 'screen.png',
+          mimeType: 'image/png',
+          size: 8,
+          isImage: true,
+          dataUrl: previewDataUrl,
+          path: '/Users/demo/.dsh/orchestrator/attachments/screen.png',
+        },
+        {
+          id: 'att-doc',
+          name: 'notes.txt',
+          mimeType: 'text/plain',
+          size: 11,
+          isImage: false,
+          path: '/Users/demo/.dsh/orchestrator/attachments/notes.txt',
+        },
+        {
+          id: 'att-path',
+          name: 'handoff.png',
+          mimeType: 'image/png',
+          size: 8,
+          isImage: true,
+          path: '/Users/demo/.dsh/orchestrator/attachments/handoff.png',
+        },
+      ],
+    },
+    { id: 'm1', role: 'assistant', text: 'Ready.', at: 2, provider: 'demo', model: 'demo-1' },
+  ],
+})
+await previewClient.settle()
+
+await test('an image chip opens the lightbox while non-image and path-only chips stay inert', async () => {
+  const chips = findAllIn(previewClient.tree(), node => String(node.props?.className ?? '').includes('orch-attach-chip'))
+  assert(chips.length === 3, `expected three attachment chips, saw ${chips.length}`)
+  const previewButtons = findAllIn(previewClient.tree(), node => node.props?.className === 'orch-attach-thumb-button')
+  assert(previewButtons.length === 1, `expected one previewable thumbnail, saw ${previewButtons.length}`)
+  assert(previewButtons[0].props['aria-label'] === 'attach.preview', 'the thumbnail has no preview label')
+  assert(previewButtons[0].props.title === 'attach.preview', 'the thumbnail has no preview title')
+  assert(findAllIn(chips[1], node => node.props?.className === 'orch-attach-thumb-button').length === 0,
+    'a non-image chip is clickable')
+  assert(findAllIn(chips[2], node => node.props?.className === 'orch-attach-thumb-button').length === 0,
+    'a path-only image chip is clickable')
+
+  previewButtons[0].props.onClick()
+  await previewClient.settle()
+
+  const overlay = findAllIn(previewClient.tree(), node => node.props?.className === 'orch-lightbox')
+  assert(overlay.length === 1, `expected one lightbox, saw ${overlay.length}`)
+  const image = findAllIn(overlay[0], node => node.props?.className === 'orch-lightbox-image')[0]
+  assert(image !== undefined, 'the lightbox rendered no image')
+  assert(image.props.src === previewDataUrl, 'the lightbox opened the wrong image')
+  assert(String(textIn(overlay[0])).includes('screen.png'), 'the lightbox does not name the file')
+})
+
+await test('the lightbox closes on the close button, the scrim, and Escape', async () => {
+  let close = findAllIn(previewClient.tree(), node => String(node.props?.className ?? '').includes('orch-lightbox-close'))[0]
+  assert(close !== undefined, 'the lightbox has no close button')
+  assert(close.props['aria-label'] === 'attach.closePreview', 'the close button has no accessible name')
+  close.props.onClick()
+  await previewClient.settle()
+  assert(findAllIn(previewClient.tree(), node => node.props?.className === 'orch-lightbox').length === 0,
+    'the close button left the lightbox open')
+
+  const reopen = () => findAllIn(previewClient.tree(),
+    node => node.props?.className === 'orch-attach-thumb-button')[0]
+  reopen().props.onClick()
+  await previewClient.settle()
+  let overlay = findAllIn(previewClient.tree(), node => node.props?.className === 'orch-lightbox')[0]
+  assert(overlay !== undefined, 'the lightbox did not reopen')
+  overlay.props.onClick({ target: overlay, currentTarget: overlay })
+  await previewClient.settle()
+  assert(findAllIn(previewClient.tree(), node => node.props?.className === 'orch-lightbox').length === 0,
+    'clicking the scrim left the lightbox open')
+
+  const previousDocument = globalThis.document
+  const keyHandlers = new Map()
+  const bodyStyle = {}
+  Object.defineProperty(globalThis, 'document', {
+    configurable: true,
+    value: {
+      body: { style: bodyStyle },
+      addEventListener(type, handler) { keyHandlers.set(type, handler) },
+      removeEventListener(type, handler) { if (keyHandlers.get(type) === handler) keyHandlers.delete(type) },
+    },
+  })
+  try {
+    reopen().props.onClick()
+    await previewClient.settle()
+    overlay = findAllIn(previewClient.tree(), node => node.props?.className === 'orch-lightbox')[0]
+    assert(overlay !== undefined, 'the lightbox did not open for the Escape check')
+    assert(bodyStyle.overflow === 'hidden', 'the panel behind the lightbox can still scroll')
+    const onKeyDown = keyHandlers.get('keydown')
+    assert(typeof onKeyDown === 'function', 'the lightbox registered no Escape handler')
+    onKeyDown({ key: 'Escape' })
+    await previewClient.settle()
+    assert(findAllIn(previewClient.tree(), node => node.props?.className === 'orch-lightbox').length === 0,
+      'Escape left the lightbox open')
+    assert(bodyStyle.overflow === '', 'the panel stayed scroll-locked after Escape')
+  } finally {
+    if (previousDocument === undefined) delete globalThis.document
+    else Object.defineProperty(globalThis, 'document', { configurable: true, value: previousDocument })
+  }
+})
+
+await test('a composer image chip previews, and its remove control does not', async () => {
+  const pickImage = async () => {
+    const input = findAllIn(previewClient.tree(), node => node.type === 'input' && node.props?.type === 'file')[0]
+    input.props.onChange({ target: { files: [fakeFile('composer.png', 'image/png', previewBytes)], value: '' } })
+    await new Promise(resolve => setTimeout(resolve, 20))
+    previewClient.render()
+    await previewClient.settle()
+    return findAllIn(previewClient.tree(), node => node.props?.className === 'orch-attach')[0]
+  }
+
+  let strip = await pickImage()
+  assert(strip !== undefined, 'the composer attachment strip is missing')
+  const remove = findAllIn(strip, node => node.props?.className === 'orch-attach-remove')[0]
+  assert(remove !== undefined, 'the composer chip has no remove control')
+  remove.props.onClick()
+  await previewClient.settle()
+  assert(findAllIn(previewClient.tree(), node => node.props?.className === 'orch-lightbox').length === 0,
+    'the remove control opened the preview')
+
+  strip = await pickImage()
+  const thumb = findAllIn(strip, node => node.props?.className === 'orch-attach-thumb-button')[0]
+  assert(thumb !== undefined, 'the composer image chip is not previewable')
+  thumb.props.onClick()
+  await previewClient.settle()
+  const overlay = findAllIn(previewClient.tree(), node => node.props?.className === 'orch-lightbox')[0]
+  assert(overlay !== undefined, 'the composer image chip did not open the lightbox')
+  const image = findAllIn(overlay, node => node.props?.className === 'orch-lightbox-image')[0]
+  assert(String(image?.props?.src).startsWith('data:image/png;base64,'),
+    'the composer preview did not use the queued data URL')
+  findAllIn(overlay, node => String(node.props?.className ?? '').includes('orch-lightbox-close'))[0].props.onClick()
+  await previewClient.settle()
 })
 
 /* ------------------------------------------------------ onboarding -- */
@@ -2239,7 +2442,8 @@ await test('a Prompt card offers Send to Worker and New Session beside Copy', ()
   assert(promptButtons.length === 2, `expected two dispatch controls on the Prompt card, saw ${promptButtons.length}`)
   assert(promptButtons.some(button => button.props['aria-label'] === 'send.worker'), 'the Send to Worker control is missing')
   assert(promptButtons.some(button => button.props['aria-label'] === 'send.newSession'), 'the New Session control is missing')
-  assert(String(textIn(promptButtons[0])).includes('send.worker'), 'the Send to Worker label is missing')
+  assert(promptButtons[0].props['aria-label'] === 'send.worker', 'the Send to Worker control has the wrong label')
+  assert(String(textIn(promptButtons[0])).trim() === '', 'the primary dispatch button renders visible text')
   const head = findAllIn(cards[0], node => node.props?.className === 'orch-code-head')[0]
   assert(head !== undefined, 'the Prompt card has no header row')
   assert(findAllIn(head, node => node.props?.className === 'orch-code-copy').length === 1,
@@ -2251,7 +2455,7 @@ await test('a Prompt card offers Send to Worker and New Session beside Copy', ()
 
 await test('Send to Worker asks for inline approval before dispatching', async () => {
   const card = findAllIn(codeClient.tree(), node => node.props?.className === 'orch-code')[0]
-  const primary = findAllIn(card, node => node.props?.className === 'orch-code-send')[0]
+  const primary = findAllIn(card, node => node.props?.['aria-label'] === 'send.worker')[0]
   assert(primary !== undefined, 'the Send to Worker button is missing')
   primary.props.onClick()
   await new Promise(resolve => setTimeout(resolve, 10))
@@ -2282,13 +2486,13 @@ await test('Cancel dismisses the approval without dispatching', async () => {
   assert(findAllIn(codeClient.tree(), node => node.props?.className === 'orch-code-confirm').length === 0,
     'the approval stayed open after Cancel')
   assert(codeClient.promptSends.length === 0, 'Cancel dispatched the prompt anyway')
-  assert(findAllIn(codeClient.tree(), node => node.props?.className === 'orch-code-send').length > 0,
+  assert(findAllIn(codeClient.tree(), node => String(node.props?.className ?? '').includes('orch-code-send')).length > 0,
     'Cancel did not restore the dispatch controls')
 })
 
 await test('Approve & Send dispatches to the active worker and shows the sent state', async () => {
   const card = findAllIn(codeClient.tree(), node => node.props?.className === 'orch-code')[0]
-  findAllIn(card, node => node.props?.className === 'orch-code-send')[0].props.onClick()
+  findAllIn(card, node => node.props?.['aria-label'] === 'send.worker')[0].props.onClick()
   await new Promise(resolve => setTimeout(resolve, 10))
   codeClient.render()
   await codeClient.settle()
@@ -2340,7 +2544,7 @@ await test('Send again re-enables the Prompt card dispatch controls', async () =
 
 await test('New Session approval dispatches into a fresh session', async () => {
   const card = findAllIn(codeClient.tree(), node => node.props?.className === 'orch-code')[0]
-  const secondary = findAllIn(card, node => String(node.props?.className ?? '').includes('orch-code-send--icon'))[0]
+  const secondary = findAllIn(card, node => node.props?.['aria-label'] === 'send.newSession')[0]
   assert(secondary !== undefined, 'the New Session control is missing')
   secondary.props.onClick()
   await new Promise(resolve => setTimeout(resolve, 10))

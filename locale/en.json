@@ -3,5 +3,7 @@
     "title": "Orchestrator",
     "description": "Adds an Orchestrator AI chat panel to the right sidebar. Workspace mode keeps one continuous thread per project and gives the Orchestrator read-only inspection tools for that project — read, glob, grep, and git status/diff/log — so it can answer questions about structure, code, and repository state directly instead of drafting prompts. Every tool is fenced to the workspace root and cannot write, edit, delete, stage, or commit. The composer accepts any file — images, documents, logs, code — by picker, paste or drop, and forwards those paths when you send a reply to the worker session. Each reply offers Send to left session for changes you want executed in the active worker session. Idea mode adds workspace-independent threads with a collapsible drawer and Promote to workspace. Threads are stored under ~/.dsh/orchestrator. Turn the plugin off to remove the tab and stop all model requests. Fenced Prompt cards add an approved Send to Worker action that names the destination session before dispatching, plus a New Session variant for a clean context window.",
     "detail": "docs/DETAIL.md"
-  }
+  },
+  "attach.preview": "Preview image",
+  "attach.closePreview": "Close preview"
 }

@@ -91,6 +91,8 @@ window.__ModuleLoader__.load({
       'attach.empty': '"{name}" is empty and was skipped.',
       'attach.preparing': 'Preparing attachments…',
       'attach.preparingShort': 'Preparing…',
+      'attach.preview': 'Preview image',
+      'attach.closePreview': 'Close preview',
       'action.regenerateBusy': 'Regenerating…',
       'rail.title': 'Ideas',
       'rail.show': 'Show ideas',
@@ -204,6 +206,8 @@ window.__ModuleLoader__.load({
       'attach.empty': '“{name}”是空文件，已跳过。',
       'attach.preparing': '正在准备附件…',
       'attach.preparingShort': '准备中…',
+      'attach.preview': '预览图片',
+      'attach.closePreview': '关闭预览',
       'action.regenerateBusy': '重新生成中…',
       'rail.title': '想法',
       'rail.show': '显示想法',
@@ -397,8 +401,12 @@ body[data-ds-dark-theme] .orch-code-confirm { border-bottom-color:var(--dsw-alia
 .orch-action[data-state="done"] { color:var(--dsw-alias-state-success-primary); }
 .orch-action[data-state="done"]:hover:not(:disabled) { background:var(--dsw-alias-interactive-bg-hover); color:var(--dsw-alias-state-success-primary); }
 .orch-activity { display:flex; align-items:center; gap:6px; padding:2px 14px 0; font-size:11px; color:var(--dsw-alias-label-tertiary); }
-.orch-run { display:flex; align-items:center; gap:8px; padding:6px 10px; border-radius:9px; border:1px solid var(--dsw-alias-border-l1); background:var(--dsw-alias-bg-layer-2); font-size:11px; color:var(--dsw-alias-label-secondary); }
-.orch-run-text { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.orch-lightbox { position:fixed; inset:0; z-index:200; display:flex; align-items:center; justify-content:center; padding:16px; background:var(--dsw-alias-bg-overlay); }
+.orch-lightbox-panel { display:flex; flex-direction:column; gap:8px; max-width:100%; max-height:100%; min-width:0; padding:8px; border-radius:12px; border:1px solid var(--dsw-alias-border-l2); background:var(--dsw-alias-bg-layer-1); }
+.orch-lightbox-head { display:flex; align-items:center; gap:8px; min-width:0; }
+.orch-lightbox-name { flex:1 1 auto; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:11px; color:var(--dsw-alias-label-secondary); }
+.orch-lightbox-close { flex:0 0 auto; }
+.orch-lightbox-image { display:block; max-width:calc(100vw - 64px); max-height:calc(100vh - 120px); width:auto; height:auto; object-fit:contain; border-radius:8px; }
 .orch-spinner { flex:0 0 auto; width:14px; height:14px; border-radius:50%; border:2px solid var(--dsw-alias-border-l2); border-top-color:var(--dsw-alias-brand-primary); animation:orch-spin .7s linear infinite; }
 .orch-spinner--sm { width:10px; height:10px; border-width:1.5px; }
 @keyframes orch-spin { to { transform:rotate(360deg) } }
@@ -440,6 +448,8 @@ body[data-ds-dark-theme] .orch-code-confirm { border-bottom-color:var(--dsw-alia
 .orch-attach-chip { position:relative; display:inline-flex; align-items:center; gap:7px; min-width:0; max-width:100%; padding:4px 24px 4px 4px; border-radius:8px; border:1px solid var(--dsw-alias-border-l1); background:var(--dsw-alias-bg-layer-2); }
 .orch-attach-chip--compact { padding-right:6px; }
 .orch-attach-thumb { flex:0 0 auto; width:48px; height:48px; object-fit:cover; border-radius:6px; background:var(--dsw-alias-bg-layer-1); }
+.orch-attach-thumb-button { flex:0 0 auto; display:inline-flex; padding:0; border:0; border-radius:6px; background:transparent; cursor:zoom-in; }
+.orch-attach-thumb-button:focus-visible { outline:2px solid var(--dsw-alias-brand-primary); outline-offset:1px; }
 .orch-attach-badge { flex:0 0 auto; display:inline-flex; align-items:center; justify-content:center; width:48px; height:48px; border-radius:6px; background:var(--dsw-alias-bg-layer-1); border:1px solid var(--dsw-alias-border-l1); color:var(--dsw-alias-label-secondary); font-size:10px; font-weight:600; letter-spacing:.04em; }
 .orch-attach-meta { display:flex; flex-direction:column; gap:1px; min-width:0; }
 .orch-attach-name { font-size:11px; color:var(--dsw-alias-label-primary); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:160px; }
@@ -742,17 +752,29 @@ body[data-ds-dark-theme] .orch-code-confirm { border-bottom-color:var(--dsw-alia
 
     /**
      * One attachment chip: an image thumbnail or an extension badge.
-     * @param props - the attachment, copy namespace, and the optional remove handler.
+     *
+     * An image with preview bytes is a button that opens the panel lightbox;
+     * an image with only a path stays inert, exactly like a non-image file.
+     * @param props - the attachment, copy namespace, preview handler, and the optional remove handler.
      */
     function AttachmentChip(props) {
-      const { attachment, translate, onRemove, compact } = props
+      const { attachment, translate, onPreview, onRemove, compact } = props
       const label = `${attachment.name} · ${attachmentSize(attachment.size)}`
+      const previewable = attachment.isImage === true
+        && typeof attachment.dataUrl === 'string'
+        && attachment.dataUrl !== ''
       return h('div', {
         className: compact === true ? 'orch-attach-chip orch-attach-chip--compact' : 'orch-attach-chip',
         title: label,
       },
-      attachment.isImage && attachment.dataUrl
-        ? h('img', { className: 'orch-attach-thumb', src: attachment.dataUrl, alt: '' })
+      previewable
+        ? h('button', {
+          type: 'button',
+          className: 'orch-attach-thumb-button',
+          title: translate('attach.preview'),
+          'aria-label': translate('attach.preview'),
+          onClick: () => onPreview?.(attachment),
+        }, h('img', { className: 'orch-attach-thumb', src: attachment.dataUrl, alt: '' }))
         : h('span', { className: 'orch-attach-badge' }, attachmentBadge(attachment.name)),
       h('span', { className: 'orch-attach-meta' },
         h('span', { className: 'orch-attach-name' }, attachment.name),
@@ -839,14 +861,13 @@ body[data-ds-dark-theme] .orch-code-confirm { border-bottom-color:var(--dsw-alia
           ? h('span', { className: 'orch-code-actions' },
             h('button', {
               type: 'button',
-              className: 'orch-code-send',
+              className: 'orch-code-send orch-code-send--icon',
               title: options.translate('send.workerHint'),
               'aria-label': options.translate('send.worker'),
               disabled: send.sendingBlock !== '',
               onClick: () => send.onAsk(blockKey, code, 'active'),
             },
-            h(MiniIcon, { name: 'arrow', size: 11 }),
-            h('span', { className: 'orch-code-copy-label' }, options.translate('send.worker'))),
+            h(MiniIcon, { name: 'arrow', size: 11 })),
             h('button', {
               type: 'button',
               className: 'orch-code-send orch-code-send--icon',
@@ -1082,7 +1103,7 @@ body[data-ds-dark-theme] .orch-code-confirm { border-bottom-color:var(--dsw-alia
       const {
         message, translate, onDispatch, onCopy, onCopyBlock, copiedBlockKey,
         dispatching, dispatched, copied, canDispatch, isLastAssistant, onRegenerate, regenerating,
-        dispatchTitle, handoffAttachments, send,
+        dispatchTitle, handoffAttachments, send, onPreview,
       } = props
       const attachments = Array.isArray(message.attachments) ? message.attachments : []
       return h('div', { className: 'orch-msg', 'data-role': message.role },
@@ -1096,6 +1117,7 @@ body[data-ds-dark-theme] .orch-code-confirm { border-bottom-color:var(--dsw-alia
               key: attachment.id ?? attachment.path ?? attachment.name,
               attachment,
               translate,
+              onPreview,
               compact: true,
             })))
             : null,
@@ -1186,6 +1208,7 @@ body[data-ds-dark-theme] .orch-code-confirm { border-bottom-color:var(--dsw-alia
       const [modelMenu, setModelMenu] = useState(false)
       const [attachmentQueue, setAttachmentQueue] = useState([])
       const [preparingAttachments, setPreparingAttachments] = useState(0)
+      const [previewImage, setPreviewImage] = useState(null)
       const [dragging, setDragging] = useState(false)
       const [projectForm, setProjectForm] = useState(null)
       const [creatingProject, setCreatingProject] = useState(false)
@@ -1400,6 +1423,24 @@ body[data-ds-dark-theme] .orch-code-confirm { border-bottom-color:var(--dsw-alia
           globalThis.document?.removeEventListener?.('keydown', onKeyDown, true)
         }
       }, [modelMenu])
+
+      /** The lightbox owns Escape and keeps the panel behind it from scrolling. */
+      useEffect(() => {
+        if (previewImage === null) return undefined
+        const doc = globalThis.document
+        const onKeyDown = (event) => {
+          if (event.key !== 'Escape') return
+          setPreviewImage(null)
+        }
+        doc?.addEventListener?.('keydown', onKeyDown, true)
+        const bodyStyle = doc?.body?.style
+        const previousOverflow = bodyStyle?.overflow
+        if (bodyStyle !== undefined) bodyStyle.overflow = 'hidden'
+        return () => {
+          doc?.removeEventListener?.('keydown', onKeyDown, true)
+          if (bodyStyle !== undefined) bodyStyle.overflow = previousOverflow ?? ''
+        }
+      }, [previewImage])
 
       /** Keep the transcript pinned to its newest row. */
       useEffect(() => {
@@ -1916,6 +1957,17 @@ body[data-ds-dark-theme] .orch-code-confirm { border-bottom-color:var(--dsw-alia
         })
       }, [copyText])
 
+      /** Open one image attachment in the panel lightbox. */
+      const onPreview = useCallback((attachment) => {
+        if (attachment?.isImage !== true) return
+        const dataUrl = typeof attachment.dataUrl === 'string' ? attachment.dataUrl : ''
+        if (dataUrl === '') return
+        setPreviewImage({
+          name: typeof attachment.name === 'string' && attachment.name !== '' ? attachment.name : 'attachment',
+          dataUrl,
+        })
+      }, [])
+
       /**
        * Open the inline approval step for one Prompt card.
        *
@@ -2330,23 +2382,7 @@ body[data-ds-dark-theme] .orch-code-confirm { border-bottom-color:var(--dsw-alia
           summaryOpen ? h('div', { className: 'orch-summary-body' }, thread.summary) : null)
         : null
 
-      // A real circular spinner, not a pulse: it is mounted for exactly as long
-      // as this panel has a streaming turn and unmounted when the turn lands or
-      // the user stops it.
-      const runningStatus = streaming
-        ? h('div', {
-          className: 'orch-run',
-          role: 'status',
-          'aria-live': 'polite',
-          'aria-busy': 'true',
-          'data-running': 'true',
-        },
-        h('span', { className: 'orch-spinner', 'aria-hidden': 'true' }),
-        h('span', { className: 'orch-run-text' }, activity !== '' ? activity : translate('status.working')))
-        : null
-
-      const status = h('div', { className: 'orch-status' },
-        runningStatus,
+      const statusItems = [
         error === ''
           ? null
           : h('div', { className: 'orch-error', role: 'alert' },
@@ -2389,7 +2425,12 @@ body[data-ds-dark-theme] .orch-code-confirm { border-bottom-color:var(--dsw-alia
               onClick: () => setConfirmCompact(false),
             }, translate('action.cancel')))
           : null,
-        note === '' ? null : h('div', { className: 'orch-note', role: 'status' }, note))
+        note === '' ? null : h('div', { className: 'orch-note', role: 'status' }, note),
+      ].filter(item => item !== null && item !== undefined)
+
+      const status = statusItems.length === 0
+        ? null
+        : h('div', { className: 'orch-status' }, ...statusItems)
 
       const body = h('div', {
         className: 'orch-thread',
@@ -2436,6 +2477,7 @@ body[data-ds-dark-theme] .orch-code-confirm { border-bottom-color:var(--dsw-alia
               dispatchTitle,
               handoffAttachments,
               send: promptSend,
+              onPreview,
               onCopy,
               onCopyBlock,
               onDispatch,
@@ -2449,10 +2491,16 @@ body[data-ds-dark-theme] .orch-code-confirm { border-bottom-color:var(--dsw-alia
               'aria-live': 'polite',
             }, live))
           : null,
-        streaming && activity !== ''
-          ? h('div', { className: 'orch-activity', role: 'status', 'aria-live': 'polite' },
-            h('span', { className: 'orch-spinner orch-spinner--sm', 'aria-hidden': 'true' }),
-            h('span', null, activity))
+        streaming
+          ? h('div', {
+            className: 'orch-activity',
+            role: 'status',
+            'aria-live': 'polite',
+            'aria-busy': 'true',
+            'data-running': 'true',
+          },
+          h('span', { className: 'orch-spinner orch-spinner--sm', 'aria-hidden': 'true' }),
+          h('span', null, activity !== '' ? activity : translate('status.working')))
           : null)
 
       const quickChip = ui.mode === 'workspace' && thread !== null
@@ -2570,6 +2618,7 @@ body[data-ds-dark-theme] .orch-code-confirm { border-bottom-color:var(--dsw-alia
             key: item.id,
             attachment: item,
             translate,
+            onPreview,
             onRemove: removeAttachment,
           })))
 
@@ -2674,9 +2723,37 @@ body[data-ds-dark-theme] .orch-code-confirm { border-bottom-color:var(--dsw-alia
 
       const mainColumn = h('div', { className: 'orch-main' }, body, composer)
 
+      const previewOverlay = previewImage === null
+        ? null
+        : h('div', {
+          className: 'orch-lightbox',
+          role: 'dialog',
+          'aria-modal': 'true',
+          'aria-label': translate('attach.preview'),
+          onClick: (event) => {
+            if (event?.target === event?.currentTarget) setPreviewImage(null)
+          },
+        },
+        h('div', { className: 'orch-lightbox-panel' },
+          h('div', { className: 'orch-lightbox-head' },
+            h('span', { className: 'orch-lightbox-name' }, previewImage.name),
+            h('button', {
+              type: 'button',
+              className: 'orch-icon-btn orch-lightbox-close',
+              title: translate('attach.closePreview'),
+              'aria-label': translate('attach.closePreview'),
+              onClick: () => setPreviewImage(null),
+            }, h(MiniIcon, { name: 'close', size: 14 }))),
+          h('img', {
+            className: 'orch-lightbox-image',
+            src: previewImage.dataUrl,
+            alt: previewImage.name,
+          })))
+
       return h('div', { className: 'orch-root', ref: rootRef },
         h('style', null, CSS),
-        h('div', { className: 'orch-split' }, mainColumn, ui.mode === 'idea' ? rail : null))
+        h('div', { className: 'orch-split' }, mainColumn, ui.mode === 'idea' ? rail : null),
+        previewOverlay)
     }
 
     /** The tab chip's content. */
