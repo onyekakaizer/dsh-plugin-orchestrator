@@ -2304,6 +2304,12 @@ await previewClient.settle()
 await test('an image chip opens the lightbox while non-image and path-only chips stay inert', async () => {
   const chips = findAllIn(previewClient.tree(), node => String(node.props?.className ?? '').includes('orch-attach-chip'))
   assert(chips.length === 3, `expected three attachment chips, saw ${chips.length}`)
+  assert(chips.every(chip => findAllIn(chip, node => node.props?.className === 'orch-attach-meta').length === 0),
+    'a compact chip still renders the name and size block')
+  assert(chips.every(chip => String(chip.props.title).includes(' · ')),
+    'a compact chip lost its hover title')
+  assert(String(chips[0].props['aria-label']).startsWith('screen.png'),
+    'a compact chip lost its accessible name')
   const previewButtons = findAllIn(previewClient.tree(), node => node.props?.className === 'orch-attach-thumb-button')
   assert(previewButtons.length === 1, `expected one previewable thumbnail, saw ${previewButtons.length}`)
   assert(previewButtons[0].props['aria-label'] === 'attach.preview', 'the thumbnail has no preview label')
@@ -2405,6 +2411,58 @@ await test('a composer image chip previews, and its remove control does not', as
     'the composer preview did not use the queued data URL')
   findAllIn(overlay, node => String(node.props?.className ?? '').includes('orch-lightbox-close'))[0].props.onClick()
   await previewClient.settle()
+})
+
+await test('two bubble attachments render side by side as thumbnails', async () => {
+  const rowClient = await mountClient({
+    messages: [{
+      id: 'm-row',
+      role: 'user',
+      text: 'two images',
+      at: 1,
+      attachments: [
+        {
+          id: 'row-1',
+          name: 'one.png',
+          mimeType: 'image/png',
+          size: 8,
+          isImage: true,
+          dataUrl: previewDataUrl,
+          path: '/Users/demo/.dsh/orchestrator/attachments/one.png',
+        },
+        {
+          id: 'row-2',
+          name: 'two.png',
+          mimeType: 'image/png',
+          size: 8,
+          isImage: true,
+          dataUrl: previewDataUrl,
+          path: '/Users/demo/.dsh/orchestrator/attachments/two.png',
+        },
+      ],
+    }],
+  })
+  await rowClient.settle()
+
+  const strips = findAllIn(rowClient.tree(), node => node.props?.className === 'orch-bubble-attach')
+  assert(strips.length === 1, `expected one attachment row, saw ${strips.length}`)
+  const thumbs = findAllIn(strips[0], node => node.props?.className === 'orch-attach-thumb-button')
+  assert(thumbs.length === 2, `expected two thumbnails in one row, saw ${thumbs.length}`)
+  const chips = findAllIn(strips[0], node => String(node.props?.className ?? '').includes('orch-attach-chip'))
+  assert(chips.length === 2, `expected two compact chips, saw ${chips.length}`)
+  assert(chips.every(chip => findAllIn(chip, node => node.props?.className === 'orch-attach-meta').length === 0),
+    'a compact chip in the row still renders its name and size block')
+
+  const style = findAllIn(rowClient.tree(), node => node.type === 'style')[0]
+  const css = textIn(style)
+  const row = /\.orch-bubble-attach \{([^}]*)\}/.exec(css)
+  assert(row !== null, 'the attachment row has no style rule')
+  assert(row[1].includes('display:flex') && row[1].includes('flex-wrap:wrap') && row[1].includes('gap:6px'),
+    'the attachment row is not a wrapping flex row with a 6px gap')
+  const compact = /\.orch-attach-chip--compact \{([^}]*)\}/.exec(css)
+  assert(compact !== null, 'the compact chip has no style rule')
+  assert(compact[1].includes('flex:0 0 auto'), 'a compact chip can stretch in the row')
+  assert(compact[1].includes('width:48px'), 'a compact chip is not constrained to its thumbnail width')
 })
 
 /* ------------------------------------------------------ onboarding -- */

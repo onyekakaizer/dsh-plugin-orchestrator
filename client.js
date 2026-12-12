@@ -453,7 +453,7 @@ body[data-ds-dark-theme] .orch-code-confirm { border-bottom-color:var(--dsw-alia
 .orch-attach { display:flex; flex-wrap:wrap; align-items:center; gap:6px; padding:0 0 6px; }
 .orch-attach-preparing { display:flex; align-items:center; gap:6px; padding:2px 0 6px; font-size:11px; color:var(--dsw-alias-label-tertiary); }
 .orch-attach-chip { position:relative; display:inline-flex; align-items:center; gap:7px; min-width:0; max-width:100%; padding:4px 24px 4px 4px; border-radius:8px; border:1px solid var(--dsw-alias-border-l1); background:var(--dsw-alias-bg-layer-2); }
-.orch-attach-chip--compact { padding-right:6px; }
+.orch-attach-chip--compact { flex:0 0 auto; width:48px; height:48px; padding:0; gap:0; border:0; background:transparent; }
 .orch-attach-thumb { flex:0 0 auto; width:48px; height:48px; object-fit:cover; border-radius:6px; background:var(--dsw-alias-bg-layer-1); }
 .orch-attach-thumb-button { flex:0 0 auto; display:inline-flex; padding:0; border:0; border-radius:6px; background:transparent; cursor:zoom-in; }
 .orch-attach-thumb-button:focus-visible { outline:2px solid var(--dsw-alias-brand-primary); outline-offset:1px; }
@@ -773,6 +773,7 @@ body[data-ds-dark-theme] .orch-code-confirm { border-bottom-color:var(--dsw-alia
       return h('div', {
         className: compact === true ? 'orch-attach-chip orch-attach-chip--compact' : 'orch-attach-chip',
         title: label,
+        ...(compact === true ? { 'aria-label': label } : {}),
       },
       previewable
         ? h('button', {
@@ -783,9 +784,11 @@ body[data-ds-dark-theme] .orch-code-confirm { border-bottom-color:var(--dsw-alia
           onClick: () => onPreview?.(attachment),
         }, h('img', { className: 'orch-attach-thumb', src: attachment.dataUrl, alt: '' }))
         : h('span', { className: 'orch-attach-badge' }, attachmentBadge(attachment.name)),
-      h('span', { className: 'orch-attach-meta' },
-        h('span', { className: 'orch-attach-name' }, attachment.name),
-        h('span', { className: 'orch-attach-size' }, attachmentSize(attachment.size))),
+      compact === true
+        ? null
+        : h('span', { className: 'orch-attach-meta' },
+          h('span', { className: 'orch-attach-name' }, attachment.name),
+          h('span', { className: 'orch-attach-size' }, attachmentSize(attachment.size))),
       onRemove === undefined
         ? null
         : h('button', {
