@@ -45,6 +45,8 @@ window.__ModuleLoader__.load({
     const COMPOSER_MAX_HEIGHT = 180
     /** Distance from the transcript bottom that counts as scrolled away. */
     const JUMP_THRESHOLD = 48
+    /** Widest a drawn tooltip can grow before it wraps. */
+    const TOOLTIP_MAX_WIDTH = 240
 
     /* ------------------------------------------------------------ copy -- */
 
@@ -342,6 +344,8 @@ window.__ModuleLoader__.load({
 .orch-jump { position:absolute; right:16px; bottom:14px; z-index:5; display:inline-flex; align-items:center; justify-content:center; width:32px; height:32px; padding:0; border-radius:50%; border:1px solid var(--dsw-alias-border-l1); background:var(--dsw-alias-bg-layer-1); color:var(--dsw-alias-label-secondary); cursor:pointer; box-shadow:0 2px 8px var(--dsw-alias-bg-overlay); }
 .orch-jump:hover { background:var(--dsw-alias-interactive-bg-hover); color:var(--dsw-alias-label-primary); }
 .orch-jump:focus-visible { outline:2px solid var(--dsw-alias-brand-primary); outline-offset:2px; }
+.orch-tooltip { position:fixed; z-index:60; transform:translate(-50%,-100%); max-width:min(240px, calc(100vw - 16px)); padding:4px 8px; border-radius:6px; border:1px solid var(--dsw-alias-border-l2); background:var(--dsw-alias-bg-layer-1); color:var(--dsw-alias-label-primary); font-size:11px; line-height:1.3; text-align:center; overflow-wrap:anywhere; pointer-events:none; box-shadow:0 2px 8px var(--dsw-alias-bg-overlay); transition:opacity .12s ease; }
+@media (prefers-reduced-motion: reduce) { .orch-tooltip { transition:none; } }
 .orch-msg { display:flex; flex-direction:column; gap:5px; padding:6px 28px; }
 .orch-msg[data-role="user"] { align-items:flex-end; }
 .orch-msg[data-role="assistant"] { align-items:flex-start; }
@@ -770,10 +774,12 @@ body[data-ds-dark-theme] .orch-code-confirm { border-bottom-color:var(--dsw-alia
       const previewable = attachment.isImage === true
         && typeof attachment.dataUrl === 'string'
         && attachment.dataUrl !== ''
+      const tip = compact === true
+        ? { 'data-tip': label, 'aria-label': label }
+        : { title: label, 'data-tip': label }
       return h('div', {
         className: compact === true ? 'orch-attach-chip orch-attach-chip--compact' : 'orch-attach-chip',
-        title: label,
-        ...(compact === true ? { 'aria-label': label } : {}),
+        ...tip,
       },
       previewable
         ? h('button', {
@@ -871,7 +877,7 @@ body[data-ds-dark-theme] .orch-code-confirm { border-bottom-color:var(--dsw-alia
             h('button', {
               type: 'button',
               className: 'orch-code-send orch-code-send--icon',
-              title: options.translate('send.workerHint'),
+              'data-tip': options.translate('send.workerHint'),
               'aria-label': options.translate('send.worker'),
               disabled: send.sendingBlock !== '',
               onClick: () => send.onAsk(blockKey, code, 'active'),
@@ -880,7 +886,7 @@ body[data-ds-dark-theme] .orch-code-confirm { border-bottom-color:var(--dsw-alia
             h('button', {
               type: 'button',
               className: 'orch-code-send orch-code-send--icon',
-              title: options.translate('send.newSessionHint'),
+              'data-tip': options.translate('send.newSessionHint'),
               'aria-label': options.translate('send.newSession'),
               disabled: send.sendingBlock !== '',
               onClick: () => send.onAsk(blockKey, code, 'new'),
@@ -931,7 +937,7 @@ body[data-ds-dark-theme] .orch-code-confirm { border-bottom-color:var(--dsw-alia
             type: 'button',
             className: 'orch-code-copy',
             'data-state': copiedBlock ? 'done' : undefined,
-            title: copiedBlock ? options.translate('action.copied') : options.translate('action.copyCode'),
+            'data-tip': copiedBlock ? options.translate('action.copied') : options.translate('action.copyCode'),
             'aria-label': copiedBlock ? options.translate('action.copied') : options.translate('action.copyCode'),
             'aria-live': 'polite',
             onClick: () => options.onCopy(blockKey, code),
@@ -1149,7 +1155,7 @@ body[data-ds-dark-theme] .orch-code-confirm { border-bottom-color:var(--dsw-alia
             type: 'button',
             className: 'orch-action',
             'data-state': copied ? 'done' : undefined,
-            title: copied ? translate('action.copied') : translate('action.copy'),
+            'data-tip': copied ? translate('action.copied') : translate('action.copy'),
             'aria-label': copied ? translate('action.copied') : translate('action.copy'),
             onClick: () => onCopy(message.id, message.text),
           },
@@ -1159,7 +1165,7 @@ body[data-ds-dark-theme] .orch-code-confirm { border-bottom-color:var(--dsw-alia
               type: 'button',
               className: 'orch-action',
               'data-state': dispatched ? 'done' : undefined,
-              title: dispatchTitle ?? translate('action.dispatchHint'),
+              'data-tip': dispatchTitle ?? translate('action.dispatchHint'),
               'aria-label': translate('action.dispatch'),
               'aria-busy': dispatching ? 'true' : undefined,
               disabled: dispatching,
@@ -1171,7 +1177,7 @@ body[data-ds-dark-theme] .orch-code-confirm { border-bottom-color:var(--dsw-alia
             ? h('button', {
               type: 'button',
               className: 'orch-action',
-              title: translate('action.regenerate'),
+              'data-tip': translate('action.regenerate'),
               'aria-label': translate('action.regenerate'),
               'aria-busy': regenerating ? 'true' : undefined,
               disabled: regenerating,
@@ -1220,6 +1226,7 @@ body[data-ds-dark-theme] .orch-code-confirm { border-bottom-color:var(--dsw-alia
       const [preparingAttachments, setPreparingAttachments] = useState(0)
       const [previewImage, setPreviewImage] = useState(null)
       const [showJumpToLatest, setShowJumpToLatest] = useState(false)
+      const [tooltip, setTooltip] = useState(null)
       const [dragging, setDragging] = useState(false)
       const [projectForm, setProjectForm] = useState(null)
       const [creatingProject, setCreatingProject] = useState(false)
@@ -1255,6 +1262,32 @@ body[data-ds-dark-theme] .orch-code-confirm { border-bottom-color:var(--dsw-alia
         const next = typeof update === 'function' ? update(attachmentQueueRef.current) : update
         attachmentQueueRef.current = next
         setAttachmentQueue(next)
+      }, [])
+
+      /** Show the drawn tooltip above the [data-tip] anchor under the pointer. */
+      const onTooltipOver = useCallback((event) => {
+        const anchor = event?.target?.closest?.('[data-tip]')
+        if (anchor === null || anchor === undefined) return
+        const text = anchor.getAttribute?.('data-tip')
+        if (typeof text !== 'string' || text === '') return
+        const rect = anchor.getBoundingClientRect?.()
+        if (rect === undefined || rect === null) return
+        const rootRect = rootRef.current?.getBoundingClientRect?.()
+        const leftEdge = (rootRect?.left ?? 0) + 8
+        const rightEdge = (rootRect?.right ?? globalThis.innerWidth ?? rect.right) - 8
+        const half = Math.min(TOOLTIP_MAX_WIDTH / 2, Math.max(0, (rightEdge - leftEdge) / 2))
+        const center = rect.left + (typeof rect.width === 'number' ? rect.width : 0) / 2
+        const x = Math.min(Math.max(center, leftEdge + half), rightEdge - half)
+        setTooltip({ text, x, y: rect.top - 8 })
+      }, [])
+
+      /** Clear the tooltip when the pointer leaves the anchored control. */
+      const onTooltipOut = useCallback((event) => {
+        const anchor = event?.target?.closest?.('[data-tip]')
+        if (anchor === null || anchor === undefined) return
+        const next = event?.relatedTarget?.closest?.('[data-tip]')
+        if (next === anchor) return
+        setTooltip(null)
       }, [])
 
       /**
@@ -1453,6 +1486,18 @@ body[data-ds-dark-theme] .orch-code-confirm { border-bottom-color:var(--dsw-alia
         }
       }, [previewImage])
 
+      /** A drawn tooltip never survives Escape. */
+      useEffect(() => {
+        if (tooltip === null) return undefined
+        const doc = globalThis.document
+        const onKeyDown = (event) => {
+          if (event.key !== 'Escape') return
+          setTooltip(null)
+        }
+        doc?.addEventListener?.('keydown', onKeyDown, true)
+        return () => doc?.removeEventListener?.('keydown', onKeyDown, true)
+      }, [tooltip])
+
       /** Keep the transcript pinned to its newest row. */
       useEffect(() => {
         const node = scrollRef.current
@@ -1466,6 +1511,7 @@ body[data-ds-dark-theme] .orch-code-confirm { border-bottom-color:var(--dsw-alia
         if (node === null || node === undefined) return undefined
         const update = () => {
           const distance = node.scrollHeight - node.scrollTop - node.clientHeight
+          setTooltip(null)
           setShowJumpToLatest(distance > JUMP_THRESHOLD)
         }
         update()
@@ -2666,7 +2712,7 @@ body[data-ds-dark-theme] .orch-code-confirm { border-bottom-color:var(--dsw-alia
       const attachButton = h('button', {
         type: 'button',
         className: 'orch-icon-btn orch-attach-open',
-        title: translate('action.attach'),
+        'data-tip': translate('action.attach'),
         'aria-label': translate('action.attach'),
         disabled: thread === null,
         onClick: () => fileRef.current?.click(),
@@ -2766,7 +2812,7 @@ body[data-ds-dark-theme] .orch-code-confirm { border-bottom-color:var(--dsw-alia
         ? h('button', {
           type: 'button',
           className: 'orch-jump',
-          title: translate('action.jumpToLatest'),
+          'data-tip': translate('action.jumpToLatest'),
           'aria-label': translate('action.jumpToLatest'),
           onClick: onJumpToLatest,
         }, h(MiniIcon, { name: 'chevronDown', size: 14 }))
@@ -2802,10 +2848,24 @@ body[data-ds-dark-theme] .orch-code-confirm { border-bottom-color:var(--dsw-alia
             alt: previewImage.name,
           })))
 
-      return h('div', { className: 'orch-root', ref: rootRef },
-        h('style', null, CSS),
-        h('div', { className: 'orch-split' }, mainColumn, ui.mode === 'idea' ? rail : null),
-        previewOverlay)
+      const tooltipView = tooltip === null
+        ? null
+        : h('div', {
+          className: 'orch-tooltip',
+          role: 'tooltip',
+          style: { left: `${tooltip.x}px`, top: `${tooltip.y}px` },
+        }, tooltip.text)
+
+      return h('div', {
+        className: 'orch-root',
+        ref: rootRef,
+        onMouseOver: onTooltipOver,
+        onMouseOut: onTooltipOut,
+      },
+      h('style', null, CSS),
+      h('div', { className: 'orch-split' }, mainColumn, ui.mode === 'idea' ? rail : null),
+      previewOverlay,
+      tooltipView)
     }
 
     /** The tab chip's content. */

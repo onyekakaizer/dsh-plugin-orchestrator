@@ -1835,7 +1835,8 @@ await test('the composer offers a native attach control', async () => {
   await client.settle()
   const buttons = findAllIn(client.tree(), node => node.props?.className === 'orch-icon-btn orch-attach-open')
   assert(buttons.length === 1, `expected one attach button, saw ${buttons.length}`)
-  assert(buttons[0].props.title === 'action.attach', `unexpected title: ${buttons[0].props.title}`)
+  assert(buttons[0].props['data-tip'] === 'action.attach', `unexpected tip: ${buttons[0].props['data-tip']}`)
+  assert(buttons[0].props.title === undefined, 'the attach button still carries a native title')
   assert(buttons[0].props['aria-label'] === 'action.attach', 'the attach button has no accessible name')
   const inputs = findAllIn(client.tree(), node => node.type === 'input' && node.props?.type === 'file')
   assert(inputs.length === 1, `expected one file input, saw ${inputs.length}`)
@@ -1855,6 +1856,10 @@ await test('picking an image and a document queues both, and remove drops one', 
   const chips = findAllIn(client.tree(), node => node.props?.className === 'orch-attach-chip')
   console.log('  queued chips:', chips.map(chip => textIn(chip)).join(' | '))
   assert(chips.length === 2, `expected two queued attachments, saw ${chips.length}`)
+  assert(chips.every(chip => String(chip.props['data-tip']).includes(' · ')),
+    'a composer chip has no drawn tooltip text')
+  assert(chips.every(chip => typeof chip.props.title === 'string' && chip.props.title.includes(' · ')),
+    'a composer chip lost its native title')
   assert(findAllIn(client.tree(), node => node.props?.className === 'orch-attach-thumb').length === 1,
     'the image did not render a thumbnail')
   const badges = findAllIn(client.tree(), node => node.props?.className === 'orch-attach-badge')
@@ -2185,7 +2190,8 @@ await test('the jump to latest control follows the transcript scroll position', 
   await jumpClient.settle()
   const jump = findAllIn(jumpClient.tree(), node => node.props?.['aria-label'] === 'action.jumpToLatest')[0]
   assert(jump !== undefined, 'the jump control is missing when the transcript is scrolled away')
-  assert(jump.props.title === 'action.jumpToLatest', 'the jump control has the wrong title')
+  assert(jump.props['data-tip'] === 'action.jumpToLatest', 'the jump control has the wrong tip')
+  assert(jump.props.title === undefined, 'the jump control still carries a native title')
   jump.props.onClick()
   await jumpClient.settle()
   assert(node.scrollTop === 900, `the jump control did not reach the bottom: ${node.scrollTop}`)
@@ -2306,8 +2312,10 @@ await test('an image chip opens the lightbox while non-image and path-only chips
   assert(chips.length === 3, `expected three attachment chips, saw ${chips.length}`)
   assert(chips.every(chip => findAllIn(chip, node => node.props?.className === 'orch-attach-meta').length === 0),
     'a compact chip still renders the name and size block')
-  assert(chips.every(chip => String(chip.props.title).includes(' · ')),
-    'a compact chip lost its hover title')
+  assert(chips.every(chip => String(chip.props['data-tip']).includes(' · ')),
+    'a compact chip lost its drawn tooltip text')
+  assert(chips.every(chip => chip.props.title === undefined),
+    'a compact chip still carries a native title')
   assert(String(chips[0].props['aria-label']).startsWith('screen.png'),
     'a compact chip lost its accessible name')
   const previewButtons = findAllIn(previewClient.tree(), node => node.props?.className === 'orch-attach-thumb-button')
@@ -2704,6 +2712,34 @@ await test('a Prompt card offers Send to Worker and New Session beside Copy', ()
   assert(findAllIn(head, node => String(node.props?.className ?? '').includes('orch-code-send')).length === 2,
     'the dispatch controls left the Copy row')
   assert(sendButtons(cards[1]).length === 0, 'a plain code block offered a worker dispatch')
+})
+
+await test('hovering an icon control draws the tooltip above it', async () => {
+  codeClient.render()
+  await codeClient.settle()
+  const root = findAllIn(codeClient.tree(), node => node.props?.className === 'orch-root')[0]
+  const button = findAllIn(codeClient.tree(), node => node.props?.['aria-label'] === 'send.worker')[0]
+  assert(root !== undefined, 'the panel root is missing')
+  assert(button !== undefined, 'the Send to Worker control is missing')
+  assert(button.props['data-tip'] === 'send.workerHint', `unexpected tip: ${button.props['data-tip']}`)
+  assert(button.props.title === undefined, 'the dispatch control still carries a native title')
+
+  const anchor = {
+    getAttribute: name => (name === 'data-tip' ? 'send.workerHint' : null),
+    getBoundingClientRect: () => ({ left: 100, right: 140, top: 80, bottom: 100, width: 40, height: 20 }),
+  }
+  const event = { target: { closest: selector => (selector === '[data-tip]' ? anchor : null) } }
+  root.props.onMouseOver(event)
+  await codeClient.settle()
+  const tooltip = findAllIn(codeClient.tree(), node => node.props?.className === 'orch-tooltip')[0]
+  assert(tooltip !== undefined, 'hovering an icon control drew no tooltip')
+  assert(String(textIn(tooltip)) === 'send.workerHint', `unexpected tooltip text: ${textIn(tooltip)}`)
+  assert(parseFloat(tooltip.props.style.top) < 80, 'the tooltip is not above the control')
+
+  root.props.onMouseOut({ target: event.target })
+  await codeClient.settle()
+  assert(findAllIn(codeClient.tree(), node => node.props?.className === 'orch-tooltip').length === 0,
+    'the tooltip survived mouseout')
 })
 
 await test('Send to Worker asks for inline approval before dispatching', async () => {
