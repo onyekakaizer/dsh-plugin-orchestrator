@@ -13,8 +13,8 @@ through `sidebar.right.pane.tab`. Nothing in the shipped UI is replaced.
 
 ### Chrome
 
-The transcript starts directly under DSH's own right-sidebar tab strip — there is no second
-title bar inside the panel. Everything lives in the composer block at the bottom:
+The transcript starts directly under DSH's own right-sidebar tab strip. There is no second
+title bar inside the panel. The composer block at the bottom holds:
 
 - **Utility bar** (above the composer): the **Workspace | Idea** switch and, in Workspace mode,
   the **Project & session status** chip on the left; in Idea mode the **Promote** dropdown and a
@@ -35,6 +35,13 @@ title bar inside the panel. Everything lives in the composer block at the bottom
   or Idea thread and removes the attachment files those messages owned. The thread record, its
   model selection, the per-workspace pane state, settings and every other thread are untouched,
   and no workspace folder is written to.
+- **Jump to latest**: a floating circular control appears at the transcript's bottom right once
+  you scroll more than 48 px away from the newest row. Clicking it returns to the newest row and
+  the control hides itself.
+- **Drawn tooltips**: the DSH webview does not render native `title` tooltips, so the dispatch,
+  copy, attach, regenerate, and jump controls plus attachment chips carry `data-tip` text and the
+  panel draws one small tooltip above the hovered control. It clears when the pointer leaves, the
+  transcript scrolls, or Escape is pressed.
 
 ### Workspace mode
 
@@ -53,14 +60,14 @@ title bar inside the panel. Everything lives in the composer block at the bottom
   | `grep` | `path:line: content` matches for a JavaScript regular expression |
   | `git` | `status`, `diff`, `log`, `show`, `rev-parse`, `ls-files` |
 
-  All four are implemented inside `index.js` — no shell, and no use of the Agent-bound tool
+  All four are implemented inside `index.js`: no shell, and no use of the Agent-bound tool
   executor. (`ctx.tools.execute()` needs a model step and failed headlessly with
   `Cannot read properties of undefined (reading 'replayState')`.) `glob` and `grep` skip
   `.git`, `node_modules`, `target`, `dist`, and `build`, and read `build` only when the request
   names it. `read` refuses binary files and reversibly large files. `git` is spawned without a
   shell, with prompts and optional locks disabled, and every flag outside a per-command read-only
   allowlist is refused (`--output`, `-c`, `--upload-pack`, …). Model-supplied paths are resolved,
-  canonicalized, and rejected when they leave the workspace root — a `../` or symlink escape
+  canonicalized, and rejected when they leave the workspace root: a `../` or symlink escape
   fails closed, and directory walks never follow symlinks.
 - **Automatic onboarding.** A fresh workspace thread opens with a project briefing instead of
   waiting for a first question. The prompt requires the model to call the file-reading tools
@@ -77,13 +84,14 @@ title bar inside the panel. Everything lives in the composer block at the bottom
 - The selected model also sees lightweight project context each turn: the workspace name and
   root, the recent sessions in that workspace with their state, and the tail of the active
   session (secondary to the directory itself).
-- The workspace is resolved on every request from the on-screen session — live first, then the
-  persisted session catalog — so a cold launch that renders the panel before the Session is open
+- The workspace is resolved on every request from the on-screen session, live first, then the
+  persisted session catalog. A cold launch that renders the panel before the Session is open
   still lands on the already-selected workspace instead of showing `No workspace`.
 - **Copyable prompt cards.** The action bar under a reply copies the whole message. Every
   fenced block renders as its own code card with a subtle header label (`Prompt` for
-  `text`/`markdown`, the language otherwise) and an always-visible **Copy** button. Prompt cards
-  also carry **Send to Worker** and **New session** controls, described under
+  `text`/`markdown`, the language otherwise) and an always-visible icon-only Copy control whose
+  wording appears in the drawn tooltip and accessible label. Prompt cards also carry icon-only
+  **Send to Worker** and **New session** controls, named the same way and described under
   [explicit prompt dispatch](#explicit-prompt-dispatch). The body wraps and scrolls, and Copy
   copies only that block. The system prompt also requires every implementation or handoff prompt
   to be wrapped in a single fenced block, with commentary outside the fence.
@@ -93,8 +101,8 @@ title bar inside the panel. Everything lives in the composer block at the bottom
   without em-dashes or en-dashes.
 - **Send to left session** on every orchestrator reply dispatches it into the active
   left-sidebar session as a queued prompt through the shipped
-  `ctx.remote.session.prompt` Remote. When the reply contains a fenced block — the drafted
-  worker prompt — only that block is sent, so the worker gets a clean instruction; without a
+  `ctx.remote.session.prompt` Remote. When the reply contains a fenced block (the drafted
+  worker prompt), only that block is sent, so the worker gets a clean instruction; without a
   block the whole reply is sent. The Orchestrator drafts an instruction when you want changes
   executed, and answers directly when you ask about project state.
 
@@ -108,9 +116,9 @@ title bar inside the panel. Everything lives in the composer block at the bottom
   collapses automatically below 420 px so the transcript keeps a usable column at the right
   sidebar's 300 px minimum. The choice is remembered in `localStorage`.
 - **Promote to workspace** opens a two-option menu:
-  1. **Append to current workspace (`<name>`)** — summarizes the idea into a project brief and
+  1. **Append to current workspace (`<name>`)**: summarizes the idea into a project brief and
      appends it to that workspace's Orchestrator thread, then switches to Workspace mode.
-  2. **Create new project workspace…** — an inline form pre-filled with a slug derived from the
+  2. **Create new project workspace…**: an inline form pre-filled with a slug derived from the
      idea title and the default projects folder (`~/Documents`). Confirming creates the folder,
      registers it as a Workspace, opens a session there, and moves the idea thread into that
      workspace's Orchestrator thread, history included.
@@ -135,12 +143,12 @@ pane with it:
 - Workspace keys are canonical paths, so the same folder reached through a symlink resolves to
   one entry.
 
-**Host API used.** DSH exposes no Host-side API for right-pane tabs — the pane lives entirely in
+**Host API used.** DSH exposes no Host-side API for right-pane tabs: the pane lives entirely in
 the browser. A plugin controls it from its Client half through the shipped services:
 `ctx.sidebarRight.openTab(kind, options)` / `close(tabId)` / `hide(tabId)` / `active()` /
 `isExpanded()` / `toggleExpanded()`, the observables `ctx.sidebarRight.mounted` (on-screen
 Session) and `ctx.sidebarRight.openTabs` (`{ sessionId, tabId, kind, contentId }[]`), and
-`ctx.sidebarRight.registerCloseHandler(kind, handler)` — the only hook that fires on an explicit
+`ctx.sidebarRight.registerCloseHandler(kind, handler)`. It is the only hook that fires on an explicit
 tab close or replacement, and deliberately not on collapse, Session switches, or plugin unload.
 `ctx.layout.openRightbar(track, fullscreen)` / `closeRightbar()` exist too, but they act on the
 whole column rather than one plugin's tab, so they are not used here.
@@ -160,10 +168,10 @@ The reading comes from the profile's `ctx.tokenMeter.contextPressure(session)`
 (`pressureTokens / contextWindow`). `state.get` returns it as `sessionContext`
 (`{ percent, pressureTokens, contextWindow }`, `percent: null` when it cannot be measured), as a
 flat `contextPercent`, and with `contextThreshold`. The Workspace footer shows it as
-`Demo project · 59% ctx`, its tooltip spells out `Session · 59% ctx`. The
-handoff tooltip carries the same number, and after a dispatch the status line says whether the
-prompt stayed (`Sent to the current session (59% ctx)`) or moved (`Started a fresh session in
-this workspace — the previous one was 82% full`).
+`Demo project · 59% ctx`. The dispatch control carries the same number in its drawn tooltip, and
+after a dispatch the status line says whether the prompt stayed
+(`Sent to the current session (59% ctx)`) or moved to a fresh session with the previous context
+percentage.
 
 The dispatch response reports the decision: `{ routedTo: 'existing' | 'new', sessionId,
 previousSessionId, contextPercent, threshold, reason }`. New sessions are created through
@@ -173,8 +181,8 @@ previousSessionId, contextPercent, threshold, reason }`. New sessions are create
 ### Explicit prompt dispatch
 
 The **Send to Worker** action on a fenced Prompt card is the approved path for a drafted prompt.
-The first click only opens an inline confirmation naming the Session it will join — **Approve &
-Send** posts it, **Cancel** closes the step without touching any Session. The **+** beside it is
+The first click only opens an inline confirmation naming the Session it will join. **Approve &
+Send** posts it; **Cancel** closes the step without touching any Session. The **+** beside it is
 **New session**, which asks the same question for a fresh context window. After the Host accepts
 the prompt the card shows `Sent to <session title> ✓` and a **Send again** link, so a second click
 cannot repeat the dispatch by accident.
@@ -199,22 +207,28 @@ The composer accepts any file, not only images:
 
 - The `+` button at the left of the composer footer opens a multi-select picker; the same
   composer accepts **pasted** screenshots and files and **drag-and-drop**. Drop targets outline
-  while a drag is over them.
-- Queued files appear as a horizontal strip above the textarea: a 48 px thumbnail for images, an
-  extension badge (`TXT`, `PDF`, `JSON`, …) with name and size for everything else, each with a
-  `×` remove control. Up to six files, four megabytes each. An image can be sent with no text,
-  and the strip clears only after the Host accepts the message; a failed send keeps the chips
-  and restores the draft.
+  while a drag is over them. A usable file from any of those paths focuses the textarea at once
+  and briefly highlights the composer. The highlight clears on the first keystroke, when the
+  queue empties, or after about 1.6 seconds. Rejected empty or oversized files do not steal
+  focus.
+- Queued files and sent attachments use the same 48 px thumbnail chip: an image thumbnail, or an
+  extension badge (`TXT`, `PDF`, `JSON`, …) for everything else. The file name and size appear in
+  the drawn tooltip on hover and in the accessible label. Chips sit side by side in a wrapping
+  row. Only chips in the composer dock carry a `×` remove control. Clicking an image thumbnail
+  opens a lightbox with the file name and a close control; it closes on the backdrop, its close
+  button, or Escape. Up to six files, four megabytes each. An image can be sent with no text. The
+  dock clears when Send starts the turn, and a send that fails before acceptance puts the chips
+  back and restores the draft.
 - Every selected or pasted batch is read and base64-encoded before Send can fire. The file input
   is reset only after its reads finish, so a second large screenshot cannot lose its browser File
   handle mid-batch, and a send that races a pending read waits for the batch instead of submitting
   a partial payload. While a batch is reading, the composer shows `Preparing attachments…` and
   Send is disabled. A zero-byte file is refused by name and never queued as an empty data URL;
   the Host names the failing file if an empty payload still arrives.
-- In the sent transcript, image thumbnails and file chips sit inside the user bubble above its
-  text, so the screenshot and prompt read as one message.
+- In the sent transcript the same thumbnail chips sit inside the user bubble above its text, so
+  the screenshot and prompt read as one message. Sent chips have no remove control.
 - Uploads are stored under `<DSH_HOME>/orchestrator/attachments/` with their name, media type,
-  size, path and — for images — a `data:` URL for the chip. Nothing is written into a workspace.
+  size, path and, for images, a `data:` URL for the chip. Nothing is written into a workspace.
 - The model receives images as multimodal image blocks and text/code/log content inline (each
   file capped, and the turn's total capped, so one large log cannot swallow the window). Binary
   files reach it as metadata plus an absolute path.
@@ -233,8 +247,9 @@ The composer accepts any file, not only images:
 - **Long replies stay whole.** A turn requests a 16,384-token output budget (never below 8,192).
   A response cut by `max-tokens` or `length` is continued silently up to three times and stitched
   at the exact character, so the stored answer and the transcript show the complete sentence.
-- A circular spinner in the status strip stays visible while a turn streams or executes tools,
-  and disappears as soon as the turn lands or Stop is pressed.
+- A circular spinner in the transcript activity line stays visible under the streaming reply
+  while a turn streams or executes tools. It shows the current tool label when one is available
+  and `Working…` otherwise, and disappears as soon as the turn lands or Stop is pressed.
 
 ## Install
 
@@ -358,4 +373,4 @@ MIT. See [LICENSE](LICENSE).
 
 ## Support
 
-If you truly find this plugin helpful in your workflow, feel free to support ongoing maintenance via [GitHub Sponsors](https://github.com/sponsors/onyekakaizer) — every bit helps keep the late-night builds going.
+If you truly find this plugin helpful in your workflow, feel free to support ongoing maintenance via [GitHub Sponsors](https://github.com/sponsors/onyekakaizer). Every bit helps keep the late-night builds going.
