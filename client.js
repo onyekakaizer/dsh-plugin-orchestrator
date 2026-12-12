@@ -334,7 +334,7 @@ window.__ModuleLoader__.load({
 .orch-rail-foot[data-collapsed="true"] { display:flex; justify-content:center; }
 .orch-rail .orch-icon-btn { width:24px; height:24px; border-radius:6px; }
 .orch-thread { flex:1 1 auto; min-height:0; overflow-y:auto; overflow-x:hidden; padding:0 0 4px; scrollbar-color:var(--dsw-alias-scrollbar-bg-l1) transparent; }
-.orch-msg { display:flex; flex-direction:column; gap:5px; padding:6px 12px; }
+.orch-msg { display:flex; flex-direction:column; gap:5px; padding:6px 28px; }
 .orch-msg[data-role="user"] { align-items:flex-end; }
 .orch-msg[data-role="assistant"] { align-items:flex-start; }
 .orch-bubble { min-width:0; padding:9px 12px; border-radius:14px; white-space:pre-wrap; overflow-wrap:anywhere; font-size:var(--dsh-content-font-size, 14px); line-height:1.5; }

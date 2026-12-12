@@ -2427,6 +2427,9 @@ await test('the assistant reply column is centered', () => {
   assert(assistant[1].includes('align-self:stretch'), 'the assistant bubble does not stretch across the column')
   assert(assistant[1].includes('max-width:860px'), 'the assistant column has no width cap')
   assert(assistant[1].includes('margin:0 auto'), 'the assistant column is not centered')
+  const row = /\.orch-msg \{([^}]*)\}/.exec(css)
+  assert(row !== null, 'the message row has no style rule')
+  assert(row[1].includes('padding:6px 28px'), 'the message row does not keep the wider gutter floor')
 })
 
 await test('the composer clamps at its maximum and scrolls internally', async () => {
