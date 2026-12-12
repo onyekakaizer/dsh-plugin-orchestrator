@@ -1754,6 +1754,12 @@ function textIn(node) {
   return (node.children ?? []).map(textIn).join('')
 }
 
+/** Chips currently rendered in the composer attachment row. */
+function dockChips(tree) {
+  const strip = findAllIn(tree, node => node.props?.className === 'orch-attach')[0]
+  return strip === undefined ? [] : findAllIn(strip, node => node.props?.className === 'orch-attach-chip')
+}
+
 /** A fake browser File with the pieces the composer reads. */
 function fakeFile(name, mimeType, bytes) {
   const buffer = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength)
@@ -1853,13 +1859,19 @@ await test('picking an image and a document queues both, and remove drops one', 
   client.render()
   await client.settle()
 
-  const chips = findAllIn(client.tree(), node => node.props?.className === 'orch-attach-chip')
-  console.log('  queued chips:', chips.map(chip => textIn(chip)).join(' | '))
+  const chips = dockChips(client.tree())
+  console.log('  queued chip tips:', chips.map(chip => chip.props['data-tip']).join(' | '))
   assert(chips.length === 2, `expected two queued attachments, saw ${chips.length}`)
+  assert(chips.every(chip => !String(textIn(chip)).includes('shot.png')
+    && !String(textIn(chip)).includes('notes.txt')), 'a dock chip renders a visible file name')
   assert(chips.every(chip => String(chip.props['data-tip']).includes(' · ')),
-    'a composer chip has no drawn tooltip text')
-  assert(chips.every(chip => typeof chip.props.title === 'string' && chip.props.title.includes(' · ')),
-    'a composer chip lost its native title')
+    'a dock chip has no drawn tooltip text')
+  assert(chips.some(chip => String(chip.props['data-tip']).includes('shot.png'))
+    && chips.some(chip => String(chip.props['data-tip']).includes('notes.txt')),
+  'a dock chip lost its file name in the tooltip')
+  assert(chips.every(chip => String(chip.props['aria-label']).includes(' · ')),
+    'a dock chip lost its accessible name')
+  assert(chips.every(chip => chip.props.title === undefined), 'a dock chip still carries a native title')
   assert(findAllIn(client.tree(), node => node.props?.className === 'orch-attach-thumb').length === 1,
     'the image did not render a thumbnail')
   const badges = findAllIn(client.tree(), node => node.props?.className === 'orch-attach-badge')
@@ -1867,11 +1879,14 @@ await test('picking an image and a document queues both, and remove drops one', 
 
   const removers = findAllIn(client.tree(), node => node.props?.className === 'orch-attach-remove')
   assert(removers.length === 2, `expected a remove control per chip, saw ${removers.length}`)
+  assert(removers.every(button => button.props['data-tip'] === 'attach.remove'),
+    'a remove control has no drawn tooltip')
   removers[removers.length - 1].props.onClick()
   await client.settle()
-  const remaining = findAllIn(client.tree(), node => node.props?.className === 'orch-attach-chip')
+  const remaining = dockChips(client.tree())
   assert(remaining.length === 1, `remove left ${remaining.length} chips`)
-  assert(textIn(remaining[0]).includes('shot.png'), 'the wrong chip was removed')
+  assert(String(remaining[0].props['data-tip']).includes('shot.png'), 'the wrong chip was removed')
+  assert(String(remaining[0].props['aria-label']).includes('shot.png'), 'the surviving chip lost its accessible name')
 })
 
 await test('sending carries the queued files and clears the strip', async () => {
@@ -1902,7 +1917,7 @@ await test('sending carries the queued files and clears the strip', async () => 
   const imagePayload = request.attachments.find(item => item.mimeType === 'image/png')
   assert(typeof imagePayload?.dataUrl === 'string' && imagePayload.dataUrl.startsWith('data:image/png;base64,'),
     'the image left the composer without its data URL')
-  assert(findAllIn(client.tree(), node => node.props?.className === 'orch-attach-chip').length === 0,
+  assert(dockChips(client.tree()).length === 0,
     'the queued strip was not cleared after sending')
 
   const userRows = findAllIn(client.tree(), node => node.props?.className === 'orch-msg' && node.props?.['data-role'] === 'user')
@@ -1969,7 +1984,7 @@ await test('a failed send keeps the composer attachments and restores the draft'
   client.render()
   await client.settle()
 
-  assert(findAllIn(client.tree(), node => node.props?.className === 'orch-attach-chip').length === 1,
+  assert(dockChips(client.tree()).length === 1,
     'the failed send lost the queued attachment')
   const restored = findAllIn(client.tree(), node => node.props?.className === 'orch-input')[0]
   assert(restored.props.value === 'retry this image', `the failed send did not restore the draft: ${restored.props.value}`)
@@ -2199,6 +2214,51 @@ await test('the jump to latest control follows the transcript scroll position', 
     'the jump control outlived the jump')
 })
 
+await test('two queued images render side by side as thumbnails in the dock', async () => {
+  const dockClient = await mountClient()
+  await dockClient.settle()
+  const input = findAllIn(dockClient.tree(), node => node.type === 'input' && node.props?.type === 'file')[0]
+  input.props.onChange({
+    target: {
+      files: [
+        fakeFile('first.png', 'image/png', new Uint8Array([0x89, 0x50, 0x4e, 0x47])),
+        fakeFile('second.png', 'image/png', new Uint8Array([0x89, 0x50, 0x4e, 0x47])),
+      ],
+      value: '',
+    },
+  })
+  await new Promise(resolve => setTimeout(resolve, 20))
+  dockClient.render()
+  await dockClient.settle()
+
+  const strip = findAllIn(dockClient.tree(), node => node.props?.className === 'orch-attach')[0]
+  assert(strip !== undefined, 'the composer attachment row is missing')
+  const chips = findAllIn(strip, node => node.props?.className === 'orch-attach-chip')
+  assert(chips.length === 2, `expected two dock chips, saw ${chips.length}`)
+  assert(chips.every(chip => String(chip.props['data-tip']).includes(' · ')),
+    'a dock chip has no drawn tooltip text')
+  assert(chips.some(chip => String(chip.props['data-tip']).includes('first.png'))
+    && chips.some(chip => String(chip.props['data-tip']).includes('second.png')),
+  'a dock chip lost its file name in the tooltip')
+  assert(chips.every(chip => String(chip.props['aria-label']).includes('.png')),
+    'a dock chip lost its accessible name')
+  assert(findAllIn(strip, node => node.props?.className === 'orch-attach-thumb-button').length === 2,
+    'the dock did not render two thumbnails in one row')
+  assert(findAllIn(strip, node => node.props?.className === 'orch-attach-remove').length === 2,
+    'the dock did not render a remove control per chip')
+
+  const style = findAllIn(dockClient.tree(), node => node.type === 'style')[0]
+  const css = textIn(style)
+  const row = /\.orch-attach \{([^}]*)\}/.exec(css)
+  assert(row !== null, 'the composer attachment row has no style rule')
+  assert(row[1].includes('display:flex') && row[1].includes('flex-wrap:wrap') && row[1].includes('gap:6px'),
+    'the composer attachment row is not a wrapping flex row with a 6px gap')
+  const chipRule = /\.orch-attach-chip \{([^}]*)\}/.exec(css)
+  assert(chipRule !== null, 'the attachment chip has no style rule')
+  assert(chipRule[1].includes('flex:0 0 auto') && chipRule[1].includes('width:48px'),
+    'a dock chip is not constrained to its thumbnail width')
+})
+
 await test('the composer attachment strip clears at submit and returns when the send fails', async () => {
   const clearClient = await mountClient()
   await clearClient.settle()
@@ -2211,7 +2271,7 @@ await test('the composer attachment strip clears at submit and returns when the 
   await new Promise(resolve => setTimeout(resolve, 20))
   clearClient.render()
   await clearClient.settle()
-  assert(findAllIn(clearClient.tree(), node => node.props?.className === 'orch-attach-chip').length === 1,
+  assert(dockChips(clearClient.tree()).length === 1,
     'the queued image never reached the dock')
 
   const textarea = findAllIn(clearClient.tree(), node => node.props?.className === 'orch-input')[0]
@@ -2225,7 +2285,7 @@ await test('the composer attachment strip clears at submit and returns when the 
   await clearClient.settle(2)
   assert(findAllIn(clearClient.tree(), node => node.props?.className === 'orch-activity').length === 1,
     'the turn did not start before the attachment assertion')
-  assert(findAllIn(clearClient.tree(), node => node.props?.className === 'orch-attach-chip').length === 0,
+  assert(dockChips(clearClient.tree()).length === 0,
     'the sent chips lingered in the dock before the Host accepted the turn')
   assert(findAllIn(clearClient.tree(), node => node.props?.className === 'orch-bubble-attach').length === 0,
     'a user attachment bubble appeared before the Host accepted the turn')
@@ -2234,7 +2294,7 @@ await test('the composer attachment strip clears at submit and returns when the 
   await new Promise(resolve => setTimeout(resolve, 40))
   clearClient.render()
   await clearClient.settle()
-  assert(findAllIn(clearClient.tree(), node => node.props?.className === 'orch-attach-chip').length === 0,
+  assert(dockChips(clearClient.tree()).length === 0,
     'the accepted turn put the chips back in the dock')
   assert(findAllIn(clearClient.tree(), node => node.props?.className === 'orch-bubble-attach').length === 1,
     'the accepted turn did not move the attachment into the user bubble')
@@ -2259,7 +2319,7 @@ await test('the composer attachment strip clears at submit and returns when the 
   failClient.render()
   await failClient.settle()
   assert(failClient.sentMessages.length === 0, 'a send that must fail before acceptance reached the Host')
-  assert(findAllIn(failClient.tree(), node => node.props?.className === 'orch-attach-chip').length === 1,
+  assert(dockChips(failClient.tree()).length === 1,
     'the failed send did not put the eagerly cleared chip back in the dock')
 })
 
@@ -2310,8 +2370,8 @@ await previewClient.settle()
 await test('an image chip opens the lightbox while non-image and path-only chips stay inert', async () => {
   const chips = findAllIn(previewClient.tree(), node => String(node.props?.className ?? '').includes('orch-attach-chip'))
   assert(chips.length === 3, `expected three attachment chips, saw ${chips.length}`)
-  assert(chips.every(chip => findAllIn(chip, node => node.props?.className === 'orch-attach-meta').length === 0),
-    'a compact chip still renders the name and size block')
+  assert(chips.every(chip => !['screen.png', 'notes.txt', 'handoff.png']
+    .some(name => String(textIn(chip)).includes(name))), 'a compact chip renders visible file text')
   assert(chips.every(chip => String(chip.props['data-tip']).includes(' · ')),
     'a compact chip lost its drawn tooltip text')
   assert(chips.every(chip => chip.props.title === undefined),
@@ -2458,8 +2518,8 @@ await test('two bubble attachments render side by side as thumbnails', async () 
   assert(thumbs.length === 2, `expected two thumbnails in one row, saw ${thumbs.length}`)
   const chips = findAllIn(strips[0], node => String(node.props?.className ?? '').includes('orch-attach-chip'))
   assert(chips.length === 2, `expected two compact chips, saw ${chips.length}`)
-  assert(chips.every(chip => findAllIn(chip, node => node.props?.className === 'orch-attach-meta').length === 0),
-    'a compact chip in the row still renders its name and size block')
+  assert(chips.every(chip => !String(textIn(chip)).includes('one.png')
+    && !String(textIn(chip)).includes('two.png')), 'a bubble chip renders visible file text')
 
   const style = findAllIn(rowClient.tree(), node => node.type === 'style')[0]
   const css = textIn(style)
@@ -2467,10 +2527,10 @@ await test('two bubble attachments render side by side as thumbnails', async () 
   assert(row !== null, 'the attachment row has no style rule')
   assert(row[1].includes('display:flex') && row[1].includes('flex-wrap:wrap') && row[1].includes('gap:6px'),
     'the attachment row is not a wrapping flex row with a 6px gap')
-  const compact = /\.orch-attach-chip--compact \{([^}]*)\}/.exec(css)
-  assert(compact !== null, 'the compact chip has no style rule')
-  assert(compact[1].includes('flex:0 0 auto'), 'a compact chip can stretch in the row')
-  assert(compact[1].includes('width:48px'), 'a compact chip is not constrained to its thumbnail width')
+  const chipRule = /\.orch-attach-chip \{([^}]*)\}/.exec(css)
+  assert(chipRule !== null, 'the attachment chip has no style rule')
+  assert(chipRule[1].includes('flex:0 0 auto'), 'an attachment chip can stretch in the row')
+  assert(chipRule[1].includes('width:48px'), 'an attachment chip is not constrained to its thumbnail width')
 })
 
 /* ------------------------------------------------------ onboarding -- */
@@ -2878,7 +2938,7 @@ await test('two large screenshots are queued together and sent with full payload
   largeClient.render()
   await largeClient.settle()
 
-  const chips = findAllIn(largeClient.tree(), node => node.props?.className === 'orch-attach-chip')
+  const chips = dockChips(largeClient.tree())
   assert(chips.length === 2, `expected two queued screenshots, saw ${chips.length}`)
   const thumbnails = findAllIn(largeClient.tree(), node => node.props?.className === 'orch-attach-thumb')
   assert(thumbnails.length === 2, `expected two thumbnails, saw ${thumbnails.length}`)
@@ -2984,7 +3044,7 @@ await test('an empty file is refused by filename and never queued', async () => 
   zeroClient.render()
   await zeroClient.settle()
 
-  assert(findAllIn(zeroClient.tree(), node => node.props?.className === 'orch-attach-chip').length === 0,
+  assert(dockChips(zeroClient.tree()).length === 0,
     'a zero-byte file was queued')
   const error = findAllIn(zeroClient.tree(), node => node.props?.className === 'orch-error')[0]
   assert(error !== undefined, 'a zero-byte file produced no error')

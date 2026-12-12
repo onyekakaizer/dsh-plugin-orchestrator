@@ -456,15 +456,11 @@ body[data-ds-dark-theme] .orch-code-confirm { border-bottom-color:var(--dsw-alia
 .orch-chip:disabled { opacity:.55; cursor:default; }
 .orch-attach { display:flex; flex-wrap:wrap; align-items:center; gap:6px; padding:0 0 6px; }
 .orch-attach-preparing { display:flex; align-items:center; gap:6px; padding:2px 0 6px; font-size:11px; color:var(--dsw-alias-label-tertiary); }
-.orch-attach-chip { position:relative; display:inline-flex; align-items:center; gap:7px; min-width:0; max-width:100%; padding:4px 24px 4px 4px; border-radius:8px; border:1px solid var(--dsw-alias-border-l1); background:var(--dsw-alias-bg-layer-2); }
-.orch-attach-chip--compact { flex:0 0 auto; width:48px; height:48px; padding:0; gap:0; border:0; background:transparent; }
+.orch-attach-chip { position:relative; flex:0 0 auto; display:inline-flex; align-items:center; width:48px; height:48px; padding:0; gap:0; border:0; border-radius:8px; background:transparent; }
 .orch-attach-thumb { flex:0 0 auto; width:48px; height:48px; object-fit:cover; border-radius:6px; background:var(--dsw-alias-bg-layer-1); }
 .orch-attach-thumb-button { flex:0 0 auto; display:inline-flex; padding:0; border:0; border-radius:6px; background:transparent; cursor:zoom-in; }
 .orch-attach-thumb-button:focus-visible { outline:2px solid var(--dsw-alias-brand-primary); outline-offset:1px; }
 .orch-attach-badge { flex:0 0 auto; display:inline-flex; align-items:center; justify-content:center; width:48px; height:48px; border-radius:6px; background:var(--dsw-alias-bg-layer-1); border:1px solid var(--dsw-alias-border-l1); color:var(--dsw-alias-label-secondary); font-size:10px; font-weight:600; letter-spacing:.04em; }
-.orch-attach-meta { display:flex; flex-direction:column; gap:1px; min-width:0; }
-.orch-attach-name { font-size:11px; color:var(--dsw-alias-label-primary); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:160px; }
-.orch-attach-size { font-size:10px; color:var(--dsw-alias-label-tertiary); }
 .orch-attach-remove { position:absolute; top:3px; right:3px; width:18px; height:18px; display:inline-flex; align-items:center; justify-content:center; padding:0; border:0; border-radius:50%; background:var(--dsw-alias-bg-overlay); color:var(--dsw-alias-label-secondary); cursor:pointer; }
 .orch-attach-remove:hover { background:var(--dsw-alias-interactive-bg-hover); color:var(--dsw-alias-label-primary); }
 .orch-attach-open { flex:0 0 auto; }
@@ -769,17 +765,15 @@ body[data-ds-dark-theme] .orch-code-confirm { border-bottom-color:var(--dsw-alia
      * @param props - the attachment, copy namespace, preview handler, and the optional remove handler.
      */
     function AttachmentChip(props) {
-      const { attachment, translate, onPreview, onRemove, compact } = props
+      const { attachment, translate, onPreview, onRemove } = props
       const label = `${attachment.name} · ${attachmentSize(attachment.size)}`
       const previewable = attachment.isImage === true
         && typeof attachment.dataUrl === 'string'
         && attachment.dataUrl !== ''
-      const tip = compact === true
-        ? { 'data-tip': label, 'aria-label': label }
-        : { title: label, 'data-tip': label }
       return h('div', {
-        className: compact === true ? 'orch-attach-chip orch-attach-chip--compact' : 'orch-attach-chip',
-        ...tip,
+        className: 'orch-attach-chip',
+        'data-tip': label,
+        'aria-label': label,
       },
       previewable
         ? h('button', {
@@ -790,17 +784,13 @@ body[data-ds-dark-theme] .orch-code-confirm { border-bottom-color:var(--dsw-alia
           onClick: () => onPreview?.(attachment),
         }, h('img', { className: 'orch-attach-thumb', src: attachment.dataUrl, alt: '' }))
         : h('span', { className: 'orch-attach-badge' }, attachmentBadge(attachment.name)),
-      compact === true
-        ? null
-        : h('span', { className: 'orch-attach-meta' },
-          h('span', { className: 'orch-attach-name' }, attachment.name),
-          h('span', { className: 'orch-attach-size' }, attachmentSize(attachment.size))),
       onRemove === undefined
         ? null
         : h('button', {
           type: 'button',
           className: 'orch-attach-remove',
           title: translate('attach.remove'),
+          'data-tip': translate('attach.remove'),
           'aria-label': translate('attach.remove'),
           onClick: () => onRemove(attachment.id),
         }, h(MiniIcon, { name: 'close', size: 10 })))
@@ -1134,7 +1124,6 @@ body[data-ds-dark-theme] .orch-code-confirm { border-bottom-color:var(--dsw-alia
               attachment,
               translate,
               onPreview,
-              compact: true,
             })))
             : null,
           h('div', { className: 'orch-bubble-body' }, renderBody(message.text, {
