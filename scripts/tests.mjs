@@ -1398,6 +1398,9 @@ async function mountClient(options = {}) {
     clientHeight: 46,
     value: '',
   }
+  // One persistent transcript viewport, so the pin-to-bottom effect has a real
+  // scrollTop/scrollHeight pair to drive across renders.
+  const threadNode = { scrollTop: 0, scrollHeight: 0 }
   const React = {
     Fragment: Symbol('Fragment'),
     createElement(type, props, ...children) {
@@ -1414,6 +1417,10 @@ async function mountClient(options = {}) {
           element.props.ref.current = composerNode
         }
         return composerNode
+      }
+      if (type === 'div' && element.props.className === 'orch-thread'
+        && element.props.ref !== undefined && typeof element.props.ref === 'object') {
+        element.props.ref.current = threadNode
       }
       return element
     },
@@ -1445,6 +1452,7 @@ async function mountClient(options = {}) {
   const promptSends = []
   const state = {
     holdFactory: null,
+    beforeFactory: null,
     failNextSend: false,
     toolLabel: '',
     thread: {
@@ -1530,6 +1538,39 @@ async function mountClient(options = {}) {
         { type: 'delta', text: 'Done.' },
         { type: 'done', message: { id: 'm-2', role: 'assistant', text: 'Done.', at: 3 }, thread: nextThread },
       ]
+      const beforeFactory = state.beforeFactory
+      state.beforeFactory = null
+      if (typeof beforeFactory === 'function') {
+        // A turn whose every frame waits on the test, so the interval between
+        // submit and the accepted frame is observable.
+        const gate = beforeFactory()
+        let controllerRef
+        const streamBody = new ReadableStream({
+          start(controller) {
+            controllerRef = controller
+            const encoder = new TextEncoder()
+            gate.then(() => {
+              try {
+                for (const frame of frames) controller.enqueue(encoder.encode(`${JSON.stringify(frame)}\n`))
+                controller.close()
+              } catch {
+                /* the test stopped the turn before the gate opened */
+              }
+            })
+          },
+          cancel() { /* aborted by the panel */ },
+        })
+        if (init.signal !== undefined && init.signal !== null) {
+          init.signal.addEventListener('abort', () => {
+            try {
+              controllerRef?.error(new DOMException('Aborted', 'AbortError'))
+            } catch {
+              /* already errored or closed */
+            }
+          }, { once: true })
+        }
+        return new Response(streamBody, { status: 200 })
+      }
       const holdFactory = state.holdFactory
       state.holdFactory = null
       if (typeof holdFactory === 'function') {
@@ -1672,6 +1713,8 @@ async function mountClient(options = {}) {
     tree: () => tree,
     /** Make the next streamed answer hold its tail until the returned resolver runs. */
     holdNextStream(factory) { state.holdFactory = factory },
+    /** Make the next streamed answer hold before any frame, including accepted. */
+    holdBeforeAccepted(factory) { state.beforeFactory = factory },
     /** Give the next streamed turn one tool frame before its tail. */
     nextTool(label) { state.toolLabel = label },
     /** Make the next send fail before acceptance. */
@@ -2079,6 +2122,103 @@ await test('stopping a turn clears the spinner without waiting for the stream', 
     'the spinner survived the stop')
   release()
   await new Promise(resolve => setTimeout(resolve, 50))
+})
+
+await test('the transcript scrolls to the bottom as soon as a turn starts', async () => {
+  const scrollClient = await mountClient()
+  await scrollClient.settle()
+  const threadElement = findAllIn(scrollClient.tree(), node => node.props?.className === 'orch-thread')[0]
+  assert(threadElement !== undefined, 'the transcript container is missing')
+  const thread = threadElement.props.ref.current
+  assert(thread !== undefined, 'the transcript ref was not attached')
+  thread.scrollHeight = 720
+  thread.scrollTop = 0
+
+  let release
+  scrollClient.holdBeforeAccepted(() => new Promise(resolve => { release = resolve }))
+  const textarea = findAllIn(scrollClient.tree(), node => node.props?.className === 'orch-input')[0]
+  textarea.props.onChange({ target: { value: 'pin the transcript on start' } })
+  await scrollClient.settle()
+  const send = findAllIn(scrollClient.tree(), node => node.props?.className === 'orch-send').at(-1)
+  send.props.onClick()
+
+  await new Promise(resolve => setTimeout(resolve, 15))
+  scrollClient.render()
+  await scrollClient.settle(2)
+
+  assert(thread.scrollTop === 720, `the transcript did not pin on turn start: ${thread.scrollTop}`)
+  assert(findAllIn(scrollClient.tree(), node => node.props?.['data-streaming'] === 'true').length === 0,
+    'a delta frame arrived before the scroll assertion')
+  assert(findAllIn(scrollClient.tree(), node => node.props?.className === 'orch-activity').length === 1,
+    'the turn did not start before the scroll assertion')
+  release()
+  await new Promise(resolve => setTimeout(resolve, 40))
+  scrollClient.render()
+  await scrollClient.settle()
+})
+
+await test('the composer attachment strip clears at submit and returns when the send fails', async () => {
+  const clearClient = await mountClient()
+  await clearClient.settle()
+  let release
+  clearClient.holdBeforeAccepted(() => new Promise(resolve => { release = resolve }))
+  let input = findAllIn(clearClient.tree(), node => node.type === 'input' && node.props?.type === 'file')[0]
+  input.props.onChange({
+    target: { files: [fakeFile('eager.png', 'image/png', new Uint8Array([0x89, 0x50, 0x4e, 0x47]))], value: '' },
+  })
+  await new Promise(resolve => setTimeout(resolve, 20))
+  clearClient.render()
+  await clearClient.settle()
+  assert(findAllIn(clearClient.tree(), node => node.props?.className === 'orch-attach-chip').length === 1,
+    'the queued image never reached the dock')
+
+  const textarea = findAllIn(clearClient.tree(), node => node.props?.className === 'orch-input')[0]
+  textarea.props.onChange({ target: { value: 'send the eager image' } })
+  await clearClient.settle()
+  const send = findAllIn(clearClient.tree(), node => node.props?.className === 'orch-send').at(-1)
+  send.props.onClick()
+
+  await new Promise(resolve => setTimeout(resolve, 15))
+  clearClient.render()
+  await clearClient.settle(2)
+  assert(findAllIn(clearClient.tree(), node => node.props?.className === 'orch-activity').length === 1,
+    'the turn did not start before the attachment assertion')
+  assert(findAllIn(clearClient.tree(), node => node.props?.className === 'orch-attach-chip').length === 0,
+    'the sent chips lingered in the dock before the Host accepted the turn')
+  assert(findAllIn(clearClient.tree(), node => node.props?.className === 'orch-bubble-attach').length === 0,
+    'a user attachment bubble appeared before the Host accepted the turn')
+
+  release()
+  await new Promise(resolve => setTimeout(resolve, 40))
+  clearClient.render()
+  await clearClient.settle()
+  assert(findAllIn(clearClient.tree(), node => node.props?.className === 'orch-attach-chip').length === 0,
+    'the accepted turn put the chips back in the dock')
+  assert(findAllIn(clearClient.tree(), node => node.props?.className === 'orch-bubble-attach').length === 1,
+    'the accepted turn did not move the attachment into the user bubble')
+
+  const failClient = await mountClient()
+  await failClient.settle()
+  failClient.failNextSend()
+  input = findAllIn(failClient.tree(), node => node.type === 'input' && node.props?.type === 'file')[0]
+  input.props.onChange({
+    target: { files: [fakeFile('retry.png', 'image/png', new Uint8Array([0x89, 0x50, 0x4e, 0x47]))], value: '' },
+  })
+  await new Promise(resolve => setTimeout(resolve, 20))
+  failClient.render()
+  await failClient.settle()
+  const failTextarea = findAllIn(failClient.tree(), node => node.props?.className === 'orch-input')[0]
+  failTextarea.props.onChange({ target: { value: 'this send will fail' } })
+  await failClient.settle()
+  const failSend = findAllIn(failClient.tree(), node => node.props?.className === 'orch-send').at(-1)
+  failSend.props.onClick()
+
+  await new Promise(resolve => setTimeout(resolve, 40))
+  failClient.render()
+  await failClient.settle()
+  assert(failClient.sentMessages.length === 0, 'a send that must fail before acceptance reached the Host')
+  assert(findAllIn(failClient.tree(), node => node.props?.className === 'orch-attach-chip').length === 1,
+    'the failed send did not put the eagerly cleared chip back in the dock')
 })
 
 /* --------------------------------------------------- attachment preview -- */

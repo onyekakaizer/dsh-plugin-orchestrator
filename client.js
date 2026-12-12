@@ -339,8 +339,7 @@ window.__ModuleLoader__.load({
 .orch-msg[data-role="assistant"] { align-items:flex-start; }
 .orch-bubble { min-width:0; padding:9px 12px; border-radius:14px; white-space:pre-wrap; overflow-wrap:anywhere; font-size:var(--dsh-content-font-size, 14px); line-height:1.5; }
 .orch-msg[data-role="user"] .orch-bubble { align-self:flex-end; margin-left:auto; max-width:82%; background:var(--dsw-alias-bg-layer-2); border:1px solid var(--dsw-alias-border-l1); border-bottom-right-radius:5px; }
-.orch-msg[data-role="assistant"] .orch-bubble { align-self:flex-start; margin-right:auto; max-width:88%; background:var(--dsw-alias-bg-layer-1); border:1px solid var(--dsw-alias-border-l1); border-bottom-left-radius:5px; }
-body[data-ds-dark-theme] .orch-msg[data-role="assistant"] .orch-bubble { border-color:var(--dsw-alias-border-l2-darkmode-thin); }
+.orch-msg[data-role="assistant"] .orch-bubble { align-self:flex-start; margin-right:auto; max-width:88%; padding:0; background:transparent; }
 .orch-bubble-attach { display:flex; flex-wrap:wrap; align-items:flex-start; gap:6px; margin:0 0 8px; }
 .orch-bubble-body { display:block; }
 .orch-text { display:block; }
@@ -1447,7 +1446,7 @@ body[data-ds-dark-theme] .orch-code-confirm { border-bottom-color:var(--dsw-alia
         const node = scrollRef.current
         if (node === null) return
         node.scrollTop = node.scrollHeight
-      }, [thread, live, liveThreadId])
+      }, [thread, live, liveThreadId, streaming, activity])
 
       /** A pending compaction confirmation never follows the user to another thread. */
       useEffect(() => {
@@ -1661,6 +1660,15 @@ body[data-ds-dark-theme] .orch-code-confirm { border-bottom-color:var(--dsw-alia
           }
           outgoing.push(wire)
         }
+        // Clear the dock as soon as the payload is built: the turn has started
+        // and the working line is already up, so lingering chips read as a
+        // second copy of a message that is no longer waiting to be sent. A
+        // failure before acceptance restores them through sentAttachments.
+        const sentAttachments = queue.slice()
+        if (outgoing.length > 0) {
+          const sentIds = new Set(sentAttachments.map(item => item.id))
+          updateAttachmentQueue(current => current.filter(item => sentIds.has(item.id) === false))
+        }
         if (options.clearDraft !== false) {
           setDraft('')
           resizeComposer(textareaRef.current, '')
@@ -1678,9 +1686,9 @@ body[data-ds-dark-theme] .orch-code-confirm { border-bottom-color:var(--dsw-alia
           restoreDraft: options.restoreDraft !== false,
           clearAttachments: outgoing.length > 0,
           restoreAttachments: outgoing.length > 0,
-          sentAttachments: queue.slice(),
+          sentAttachments,
         })
-      }, [getActiveSessionId, resizeComposer, runTurn, sessionId, streaming, thread, translate])
+      }, [getActiveSessionId, resizeComposer, runTurn, sessionId, streaming, thread, translate, updateAttachmentQueue])
 
       /** Send the composer draft. */
       const onSend = useCallback(() => { void submitText(draft) }, [draft, submitText])
