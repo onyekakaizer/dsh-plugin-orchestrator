@@ -466,6 +466,9 @@ body[data-ds-dark-theme] .orch-code-confirm { border-bottom-color:var(--dsw-alia
 .orch-attach-open { flex:0 0 auto; }
 .orch-composer[data-dragging="true"] { outline:1px dashed var(--dsw-alias-brand-primary); outline-offset:-4px; border-radius:10px; }
 .orch-composer { flex:0 0 auto; padding:8px 12px 10px; border-top:1px solid var(--dsw-alias-border-l1); display:flex; flex-direction:column; gap:6px; }
+.orch-composer[data-attention="true"] { box-shadow:inset 0 0 0 1px var(--dsw-alias-brand-primary); animation:orch-attention 1.6s ease-out; }
+@keyframes orch-attention { 0% { box-shadow:inset 0 0 0 2px var(--dsw-alias-brand-primary); } 100% { box-shadow:inset 0 0 0 1px var(--dsw-alias-brand-primary); } }
+@media (prefers-reduced-motion: reduce) { .orch-composer[data-attention="true"] { animation:none; } }
 .orch-util { display:flex; align-items:center; flex-wrap:wrap; row-gap:6px; gap:6px; min-width:0; }
 .orch-util-left { display:flex; align-items:center; flex-wrap:wrap; gap:6px; min-width:0; flex:1 1 auto; }
 .orch-util-right { display:flex; align-items:center; gap:4px; flex:0 0 auto; margin-left:auto; }
@@ -1213,6 +1216,7 @@ body[data-ds-dark-theme] .orch-code-confirm { border-bottom-color:var(--dsw-alia
       const [modelMenu, setModelMenu] = useState(false)
       const [attachmentQueue, setAttachmentQueue] = useState([])
       const [preparingAttachments, setPreparingAttachments] = useState(0)
+      const [composerAttention, setComposerAttention] = useState(false)
       const [previewImage, setPreviewImage] = useState(null)
       const [showJumpToLatest, setShowJumpToLatest] = useState(false)
       const [tooltip, setTooltip] = useState(null)
@@ -1222,6 +1226,7 @@ body[data-ds-dark-theme] .orch-code-confirm { border-bottom-color:var(--dsw-alia
       const abortRef = useRef(null)
       const attachmentQueueRef = useRef([])
       const attachmentWorkRef = useRef(Promise.resolve())
+      const attentionTimerRef = useRef(null)
       const fileRef = useRef(null)
       const modelRef = useRef(null)
       const rootRef = useRef(null)
@@ -1240,6 +1245,15 @@ body[data-ds-dark-theme] .orch-code-confirm { border-bottom-color:var(--dsw-alia
         setUi(current => ({ ...current, ...patch }))
       }, [])
 
+      /** Cancel the composer attention nudge and its pending timer. */
+      const clearComposerAttention = useCallback(() => {
+        if (attentionTimerRef.current !== null) {
+          globalThis.clearTimeout(attentionTimerRef.current)
+          attentionTimerRef.current = null
+        }
+        setComposerAttention(current => (current === true ? false : current))
+      }, [])
+
       /**
        * Replace the attachment queue in one place.
        *
@@ -1251,7 +1265,8 @@ body[data-ds-dark-theme] .orch-code-confirm { border-bottom-color:var(--dsw-alia
         const next = typeof update === 'function' ? update(attachmentQueueRef.current) : update
         attachmentQueueRef.current = next
         setAttachmentQueue(next)
-      }, [])
+        if (next.length === 0) clearComposerAttention()
+      }, [clearComposerAttention])
 
       /** Show the drawn tooltip above the [data-tip] anchor under the pointer. */
       const onTooltipOver = useCallback((event) => {
@@ -1325,6 +1340,15 @@ body[data-ds-dark-theme] .orch-code-confirm { border-bottom-color:var(--dsw-alia
         const accepted = list.slice(0, MAX_ATTACHMENTS)
         const problems = []
         if (list.length > MAX_ATTACHMENTS) problems.push(translate('attach.tooMany'))
+        // Focus before any file content is read, so a large image cannot delay
+        // typing. Empty and oversized files are not accepted and must not
+        // steal focus from whatever the user was doing.
+        const focusable = accepted.filter(file => typeof file.size !== 'number'
+          || (file.size > 0 && file.size <= MAX_ATTACHMENT_BYTES))
+        if (focusable.length > 0 && previewImage === null) {
+          const active = globalThis.document?.activeElement
+          if (active !== textareaRef.current) textareaRef.current?.focus?.()
+        }
         const jobs = accepted.map((file) => {
           if (typeof file.size === 'number' && file.size > MAX_ATTACHMENT_BYTES) {
             problems.push(translate('attach.tooLarge', { name: file.name ?? 'file' }))
@@ -1345,12 +1369,20 @@ body[data-ds-dark-theme] .orch-code-confirm { border-bottom-color:var(--dsw-alia
           const queued = (await Promise.all(jobs)).filter(Boolean)
           if (queued.length > 0) {
             updateAttachmentQueue(current => [...current, ...queued].slice(-MAX_ATTACHMENTS))
+            if (previewImage === null) {
+              if (attentionTimerRef.current !== null) globalThis.clearTimeout(attentionTimerRef.current)
+              setComposerAttention(true)
+              attentionTimerRef.current = globalThis.setTimeout(() => {
+                attentionTimerRef.current = null
+                setComposerAttention(false)
+              }, 1600)
+            }
           }
           if (problems.length > 0) setError(problems.join(' '))
         })
         attachmentWorkRef.current = work.catch(() => {})
         return attachmentWorkRef.current
-      }, [translate, updateAttachmentQueue])
+      }, [previewImage, translate, updateAttachmentQueue])
 
       /** Remove one queued attachment. */
       const removeAttachment = useCallback((id) => {
@@ -1486,6 +1518,14 @@ body[data-ds-dark-theme] .orch-code-confirm { border-bottom-color:var(--dsw-alia
         doc?.addEventListener?.('keydown', onKeyDown, true)
         return () => doc?.removeEventListener?.('keydown', onKeyDown, true)
       }, [tooltip])
+
+      /** Drop the composer attention timer with the panel. */
+      useEffect(() => () => {
+        if (attentionTimerRef.current !== null) {
+          globalThis.clearTimeout(attentionTimerRef.current)
+          attentionTimerRef.current = null
+        }
+      }, [])
 
       /** Keep the transcript pinned to its newest row. */
       useEffect(() => {
@@ -2758,6 +2798,7 @@ body[data-ds-dark-theme] .orch-code-confirm { border-bottom-color:var(--dsw-alia
       const composer = h('div', {
         className: 'orch-composer',
         'data-dragging': dragging ? 'true' : 'false',
+        'data-attention': composerAttention ? 'true' : 'false',
         onDragOver: (event) => {
           if (event?.dataTransfer === undefined) return
           event.preventDefault()
@@ -2792,6 +2833,7 @@ body[data-ds-dark-theme] .orch-code-confirm { border-bottom-color:var(--dsw-alia
             textareaRef.current = event.target
             resizeComposer(event.target, value)
             setDraft(value)
+            clearComposerAttention()
           },
           onKeyDown: onComposerKeyDown,
         }),

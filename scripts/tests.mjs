@@ -1397,6 +1397,9 @@ async function mountClient(options = {}) {
     offsetHeight: 48,
     clientHeight: 46,
     value: '',
+    focus() {
+      if (globalThis.document !== undefined) globalThis.document.activeElement = composerNode
+    },
   }
   // One persistent transcript viewport, so the pin-to-bottom effect has a real
   // scrollTop/scrollHeight pair to drive across renders.
@@ -1758,6 +1761,24 @@ function textIn(node) {
 function dockChips(tree) {
   const strip = findAllIn(tree, node => node.props?.className === 'orch-attach')[0]
   return strip === undefined ? [] : findAllIn(strip, node => node.props?.className === 'orch-attach-chip')
+}
+
+/** Run a case with a minimal document so focus and Escape behavior is observable. */
+async function withFakeDocument(run) {
+  const previous = globalThis.document
+  const stub = {
+    activeElement: null,
+    body: { style: {} },
+    addEventListener() {},
+    removeEventListener() {},
+  }
+  Object.defineProperty(globalThis, 'document', { configurable: true, value: stub })
+  try {
+    return await run(stub)
+  } finally {
+    if (previous === undefined) delete globalThis.document
+    else Object.defineProperty(globalThis, 'document', { configurable: true, value: previous })
+  }
 }
 
 /** A fake browser File with the pieces the composer reads. */
@@ -2212,6 +2233,87 @@ await test('the jump to latest control follows the transcript scroll position', 
   assert(node.scrollTop === 900, `the jump control did not reach the bottom: ${node.scrollTop}`)
   assert(findAllIn(jumpClient.tree(), node => node.props?.['aria-label'] === 'action.jumpToLatest').length === 0,
     'the jump control outlived the jump')
+})
+
+await test('pasting files focuses the composer and highlights it until typing', async () => {
+  const pasteClient = await mountClient()
+  await pasteClient.settle()
+  await withFakeDocument(async (doc) => {
+    const composer = findAllIn(pasteClient.tree(), node => node.props?.className === 'orch-composer')[0]
+    assert(composer !== undefined, 'the composer is missing')
+    let prevented = false
+    composer.props.onPaste({
+      preventDefault: () => { prevented = true },
+      clipboardData: { files: [fakeFile('pasted.png', 'image/png', new Uint8Array([0x89, 0x50, 0x4e, 0x47]))] },
+    })
+    await new Promise(resolve => setTimeout(resolve, 25))
+    pasteClient.render()
+    await pasteClient.settle()
+
+    assert(prevented === true, 'paste did not prevent the browser default')
+    const textarea = findAllIn(pasteClient.tree(), node => node.props?.className === 'orch-input')[0]
+    assert(doc.activeElement === textarea, 'paste did not focus the textarea')
+    let shell = findAllIn(pasteClient.tree(), node => node.props?.className === 'orch-composer')[0]
+    assert(shell.props['data-attention'] === 'true', 'paste did not highlight the composer')
+
+    textarea.props.onChange({ target: { value: 'keep typing' } })
+    await pasteClient.settle()
+    shell = findAllIn(pasteClient.tree(), node => node.props?.className === 'orch-composer')[0]
+    assert(shell.props['data-attention'] === 'false', 'typing did not clear the composer highlight')
+  })
+})
+
+await test('dropping files focuses the composer and clears the highlight when the dock empties', async () => {
+  const dropClient = await mountClient()
+  await dropClient.settle()
+  await withFakeDocument(async (doc) => {
+    const composer = findAllIn(dropClient.tree(), node => node.props?.className === 'orch-composer')[0]
+    assert(composer !== undefined, 'the composer is missing')
+    let prevented = false
+    composer.props.onDrop({
+      preventDefault: () => { prevented = true },
+      dataTransfer: { files: [fakeFile('dropped.png', 'image/png', new Uint8Array([0x89, 0x50, 0x4e, 0x47]))] },
+    })
+    await new Promise(resolve => setTimeout(resolve, 25))
+    dropClient.render()
+    await dropClient.settle()
+
+    assert(prevented === true, 'drop did not prevent the browser default')
+    const textarea = findAllIn(dropClient.tree(), node => node.props?.className === 'orch-input')[0]
+    assert(doc.activeElement === textarea, 'drop did not focus the textarea')
+    let shell = findAllIn(dropClient.tree(), node => node.props?.className === 'orch-composer')[0]
+    assert(shell.props['data-attention'] === 'true', 'drop did not highlight the composer')
+
+    const remove = findAllIn(dropClient.tree(), node => node.props?.className === 'orch-attach-remove')[0]
+    assert(remove !== undefined, 'the dropped chip has no remove control')
+    remove.props.onClick()
+    await dropClient.settle()
+    shell = findAllIn(dropClient.tree(), node => node.props?.className === 'orch-composer')[0]
+    assert(shell.props['data-attention'] === 'false', 'emptying the dock did not clear the composer highlight')
+  })
+})
+
+await test('an empty file does not steal focus or highlight the composer', async () => {
+  const focusClient = await mountClient()
+  await focusClient.settle()
+  await withFakeDocument(async (doc) => {
+    const sentinel = { id: 'sentinel' }
+    doc.activeElement = sentinel
+    const composer = findAllIn(focusClient.tree(), node => node.props?.className === 'orch-composer')[0]
+    let prevented = false
+    composer.props.onPaste({
+      preventDefault: () => { prevented = true },
+      clipboardData: { files: [fakeFile('empty.png', 'image/png', new Uint8Array(0))] },
+    })
+    await new Promise(resolve => setTimeout(resolve, 25))
+    focusClient.render()
+    await focusClient.settle()
+
+    assert(prevented === true, 'paste did not prevent the browser default')
+    assert(doc.activeElement === sentinel, 'a rejected file stole focus from the active element')
+    const shell = findAllIn(focusClient.tree(), node => node.props?.className === 'orch-composer')[0]
+    assert(shell.props['data-attention'] === 'false', 'a rejected file highlighted the composer')
+  })
 })
 
 await test('two queued images render side by side as thumbnails in the dock', async () => {
