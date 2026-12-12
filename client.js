@@ -43,6 +43,8 @@ window.__ModuleLoader__.load({
     const COMPOSER_MIN_HEIGHT = 48
     /** Tallest the composer grows before it scrolls internally. */
     const COMPOSER_MAX_HEIGHT = 180
+    /** Distance from the transcript bottom that counts as scrolled away. */
+    const JUMP_THRESHOLD = 48
 
     /* ------------------------------------------------------------ copy -- */
 
@@ -127,6 +129,7 @@ window.__ModuleLoader__.load({
       'action.stop': 'Stop',
       'action.copy': 'Copy',
       'action.copyCode': 'Copy code',
+      'action.jumpToLatest': 'Jump to latest',
       'code.block': 'Code block',
       'code.prompt': 'Prompt',
       'action.dispatchHint': 'Sends the drafted prompt block, or the whole reply when there is none',
@@ -242,6 +245,7 @@ window.__ModuleLoader__.load({
       'action.stop': '停止',
       'action.copy': '复制',
       'action.copyCode': '复制代码',
+      'action.jumpToLatest': '跳到最新',
       'code.block': '代码块',
       'code.prompt': '提示词',
       'action.dispatchHint': '优先发送代码块中的草拟提示词，没有代码块时发送整条回复',
@@ -312,6 +316,7 @@ window.__ModuleLoader__.load({
 .orch-model-check { flex:0 0 auto; display:inline-flex; align-items:center; justify-content:center; width:12px; color:var(--dsw-alias-brand-primary); }
 .orch-model-name { flex:1 1 auto; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .orch-main { display:flex; flex-direction:column; flex:1 1 auto; min-width:0; min-height:0; }
+.orch-transcript { position:relative; display:flex; flex-direction:column; flex:1 1 auto; min-height:0; }
 .orch-split { display:flex; flex-direction:row; flex:1 1 auto; min-width:0; min-height:0; padding-top:0; border-top:1px solid var(--dsw-alias-border-l1); }
 .orch-rail { flex:0 0 200px; width:200px; display:flex; flex-direction:column; min-height:0; border-left:1px solid var(--dsw-alias-border-l1); background:var(--dsw-alias-bg-layer-1); }
 .orch-rail[data-collapsed="true"] { flex:0 0 40px; width:40px; }
@@ -334,6 +339,9 @@ window.__ModuleLoader__.load({
 .orch-rail-foot[data-collapsed="true"] { display:flex; justify-content:center; }
 .orch-rail .orch-icon-btn { width:24px; height:24px; border-radius:6px; }
 .orch-thread { flex:1 1 auto; min-height:0; overflow-y:auto; overflow-x:hidden; padding:0 0 4px; scrollbar-color:var(--dsw-alias-scrollbar-bg-l1) transparent; }
+.orch-jump { position:absolute; right:16px; bottom:14px; z-index:5; display:inline-flex; align-items:center; justify-content:center; width:32px; height:32px; padding:0; border-radius:50%; border:1px solid var(--dsw-alias-border-l1); background:var(--dsw-alias-bg-layer-1); color:var(--dsw-alias-label-secondary); cursor:pointer; box-shadow:0 2px 8px var(--dsw-alias-bg-overlay); }
+.orch-jump:hover { background:var(--dsw-alias-interactive-bg-hover); color:var(--dsw-alias-label-primary); }
+.orch-jump:focus-visible { outline:2px solid var(--dsw-alias-brand-primary); outline-offset:2px; }
 .orch-msg { display:flex; flex-direction:column; gap:5px; padding:6px 28px; }
 .orch-msg[data-role="user"] { align-items:flex-end; }
 .orch-msg[data-role="assistant"] { align-items:flex-start; }
@@ -360,7 +368,7 @@ window.__ModuleLoader__.load({
 .orch-code:first-child { margin-top:0; }
 .orch-code-head { display:flex; align-items:center; gap:8px; padding:4px 6px 4px 10px; border-bottom:1px solid var(--dsw-alias-border-l1); background:var(--dsw-alias-bg-layer-2); }
 .orch-code-lang { flex:1 1 auto; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-family:var(--dsh-font-family-code, ui-monospace, SFMono-Regular, Menlo, monospace); font-size:10px; font-weight:600; letter-spacing:.06em; text-transform:uppercase; color:var(--dsw-alias-label-tertiary); }
-.orch-code-copy { appearance:none; flex:0 0 auto; display:inline-flex; align-items:center; gap:4px; padding:3px 7px; border-radius:6px; border:1px solid transparent; background:transparent; color:var(--dsw-alias-label-secondary); font:inherit; font-size:10px; line-height:1; cursor:pointer; transition:background .12s ease, color .12s ease; }
+.orch-code-copy { appearance:none; flex:0 0 auto; display:inline-flex; align-items:center; padding:3px 7px; border-radius:6px; border:1px solid transparent; background:transparent; color:var(--dsw-alias-label-secondary); font:inherit; font-size:10px; line-height:1; cursor:pointer; transition:background .12s ease, color .12s ease; }
 .orch-code-copy:hover { background:var(--dsw-alias-interactive-bg-hover); color:var(--dsw-alias-label-primary); }
 .orch-code-copy:active { background:var(--dsw-alias-interactive-bg-active); }
 .orch-code-copy:focus-visible { outline:2px solid var(--dsw-alias-brand-primary); outline-offset:1px; }
@@ -855,7 +863,6 @@ body[data-ds-dark-theme] .orch-code-confirm { border-bottom-color:var(--dsw-alia
         const sent = sendable ? send.sentBlocks?.[blockKey] : undefined
         const confirming = sendable && send.pending?.blockKey === blockKey ? send.pending : null
         const sending = confirming !== null && send.sendingBlock === blockKey
-        const copyLabel = copiedBlock ? options.translate('action.copied') : options.translate('action.copy')
         const sendActions = sendable && sent === undefined && confirming === null
           ? h('span', { className: 'orch-code-actions' },
             h('button', {
@@ -923,10 +930,10 @@ body[data-ds-dark-theme] .orch-code-confirm { border-bottom-color:var(--dsw-alia
             'data-state': copiedBlock ? 'done' : undefined,
             title: copiedBlock ? options.translate('action.copied') : options.translate('action.copyCode'),
             'aria-label': copiedBlock ? options.translate('action.copied') : options.translate('action.copyCode'),
+            'aria-live': 'polite',
             onClick: () => options.onCopy(blockKey, code),
           },
-          h(MiniIcon, { name: copiedBlock ? 'check' : 'copy', size: 12 }),
-          h('span', { className: 'orch-code-copy-label', 'aria-live': 'polite' }, copyLabel))),
+          h(MiniIcon, { name: copiedBlock ? 'check' : 'copy', size: 12 }))),
         confirmRow,
         h('pre', { 'data-language': language === '' ? undefined : language }, h('code', null, code))))
         cursor = match.index + match[0].length
@@ -1083,6 +1090,7 @@ body[data-ds-dark-theme] .orch-code-confirm { border-bottom-color:var(--dsw-alia
         close: 'M4 4l8 8M12 4l-8 8',
         chevronLeft: 'M10 4L6 8l4 4',
         chevronRight: 'M6 4l4 4-4 4',
+        chevronDown: 'M4 6l4 4 4-4',
         pulse: 'M2.5 8h2l1.5-3.5 2 7 1.5-3.5h4',
         more: 'M4 8h.01M8 8h.01M12 8h.01',
       }
@@ -1208,6 +1216,7 @@ body[data-ds-dark-theme] .orch-code-confirm { border-bottom-color:var(--dsw-alia
       const [attachmentQueue, setAttachmentQueue] = useState([])
       const [preparingAttachments, setPreparingAttachments] = useState(0)
       const [previewImage, setPreviewImage] = useState(null)
+      const [showJumpToLatest, setShowJumpToLatest] = useState(false)
       const [dragging, setDragging] = useState(false)
       const [projectForm, setProjectForm] = useState(null)
       const [creatingProject, setCreatingProject] = useState(false)
@@ -1447,6 +1456,19 @@ body[data-ds-dark-theme] .orch-code-confirm { border-bottom-color:var(--dsw-alia
         if (node === null) return
         node.scrollTop = node.scrollHeight
       }, [thread, live, liveThreadId, streaming, activity])
+
+      /** Show the jump control only while the newest row is out of view. */
+      useEffect(() => {
+        const node = scrollRef.current
+        if (node === null || node === undefined) return undefined
+        const update = () => {
+          const distance = node.scrollHeight - node.scrollTop - node.clientHeight
+          setShowJumpToLatest(distance > JUMP_THRESHOLD)
+        }
+        update()
+        node.addEventListener?.('scroll', update, { passive: true })
+        return () => node.removeEventListener?.('scroll', update)
+      }, [thread?.id, ui.mode])
 
       /** A pending compaction confirmation never follows the user to another thread. */
       useEffect(() => {
@@ -1974,6 +1996,14 @@ body[data-ds-dark-theme] .orch-code-confirm { border-bottom-color:var(--dsw-alia
           name: typeof attachment.name === 'string' && attachment.name !== '' ? attachment.name : 'attachment',
           dataUrl,
         })
+      }, [])
+
+      /** Scroll the transcript back to its newest row. */
+      const onJumpToLatest = useCallback(() => {
+        const node = scrollRef.current
+        if (node === null || node === undefined) return
+        node.scrollTop = node.scrollHeight
+        setShowJumpToLatest(false)
       }, [])
 
       /**
@@ -2729,7 +2759,18 @@ body[data-ds-dark-theme] .orch-code-confirm { border-bottom-color:var(--dsw-alia
         }),
         composerFooter)
 
-      const mainColumn = h('div', { className: 'orch-main' }, body, composer)
+      const jumpToLatest = showJumpToLatest
+        ? h('button', {
+          type: 'button',
+          className: 'orch-jump',
+          title: translate('action.jumpToLatest'),
+          'aria-label': translate('action.jumpToLatest'),
+          onClick: onJumpToLatest,
+        }, h(MiniIcon, { name: 'chevronDown', size: 14 }))
+        : null
+
+      const transcriptColumn = h('div', { className: 'orch-transcript' }, body, jumpToLatest)
+      const mainColumn = h('div', { className: 'orch-main' }, transcriptColumn, composer)
 
       const previewOverlay = previewImage === null
         ? null

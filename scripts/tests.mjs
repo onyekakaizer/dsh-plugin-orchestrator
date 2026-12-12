@@ -1400,7 +1400,15 @@ async function mountClient(options = {}) {
   }
   // One persistent transcript viewport, so the pin-to-bottom effect has a real
   // scrollTop/scrollHeight pair to drive across renders.
-  const threadNode = { scrollTop: 0, scrollHeight: 0 }
+  const threadListeners = new Set()
+  const threadNode = {
+    scrollTop: 0,
+    scrollHeight: 0,
+    clientHeight: 0,
+    addEventListener(type, handler) { if (type === 'scroll') threadListeners.add(handler) },
+    removeEventListener(type, handler) { threadListeners.delete(handler) },
+    fireScroll() { for (const handler of [...threadListeners]) handler() },
+  }
   const React = {
     Fragment: Symbol('Fragment'),
     createElement(type, props, ...children) {
@@ -2157,6 +2165,34 @@ await test('the transcript scrolls to the bottom as soon as a turn starts', asyn
   await scrollClient.settle()
 })
 
+await test('the jump to latest control follows the transcript scroll position', async () => {
+  const jumpClient = await mountClient()
+  await jumpClient.settle()
+  const transcript = findAllIn(jumpClient.tree(), node => node.props?.className === 'orch-thread')[0]
+  assert(transcript !== undefined, 'the transcript container is missing')
+  const node = transcript.props.ref.current
+  assert(node !== undefined, 'the transcript ref was not attached')
+  node.clientHeight = 300
+  node.scrollHeight = 900
+  node.scrollTop = 600
+  node.fireScroll()
+  await jumpClient.settle()
+  assert(findAllIn(jumpClient.tree(), node => node.props?.['aria-label'] === 'action.jumpToLatest').length === 0,
+    'the jump control is visible while the transcript is at the bottom')
+
+  node.scrollTop = 500
+  node.fireScroll()
+  await jumpClient.settle()
+  const jump = findAllIn(jumpClient.tree(), node => node.props?.['aria-label'] === 'action.jumpToLatest')[0]
+  assert(jump !== undefined, 'the jump control is missing when the transcript is scrolled away')
+  assert(jump.props.title === 'action.jumpToLatest', 'the jump control has the wrong title')
+  jump.props.onClick()
+  await jumpClient.settle()
+  assert(node.scrollTop === 900, `the jump control did not reach the bottom: ${node.scrollTop}`)
+  assert(findAllIn(jumpClient.tree(), node => node.props?.['aria-label'] === 'action.jumpToLatest').length === 0,
+    'the jump control outlived the jump')
+})
+
 await test('the composer attachment strip clears at submit and returns when the send fails', async () => {
   const clearClient = await mountClient()
   await clearClient.settle()
@@ -2522,7 +2558,12 @@ await test('fenced prompts render as code cards with a header, label and copy bu
   assert(labels.includes('code.block'), `the plain fence is not labelled as a code block: ${labels.join(',')}`)
   const buttons = findAllIn(codeClient.tree(), node => node.props?.className === 'orch-code-copy')
   assert(buttons.length === 2, `expected a copy button per code card, saw ${buttons.length}`)
-  assert(buttons.every(button => String(textIn(button)).includes('action.copy')), 'a code card has no Copy label')
+  assert(buttons.every(button => String(button.props?.['aria-label']).includes('action.copy')),
+    'a code card has no Copy label')
+  assert(buttons.every(button => String(textIn(button)).trim() === ''),
+    'a code card Copy control renders visible text')
+  assert(findAllIn(codeClient.tree(), node => node.props?.className === 'orch-code-copy-label').length === 0,
+    'the code card Copy control still renders its label span')
   const pres = findAllIn(codeClient.tree(), node => node.type === 'pre')
   assert(pres.length === 2, `expected two code bodies, saw ${pres.length}`)
   assert(pres[0].props?.['data-language'] === 'text', 'the text fence lost its language')
@@ -2583,7 +2624,8 @@ await test('the code card Copy button copies the block and shows Copied feedback
   assert(copied === 'You are working in the orchestrator project.\n\n1. Read index.js.\n2. Fix the bug.',
     `the copied prompt was wrong: ${JSON.stringify(copied)}`)
   const updated = findAllIn(codeClient.tree(), node => node.props?.className === 'orch-code-copy')[0]
-  assert(String(textIn(updated)).includes('action.copied'), 'the copy button gave no Copied feedback')
+  assert(updated.props?.['aria-label'] === 'action.copied', 'the copy button gave no Copied feedback')
+  assert(updated.props?.['aria-live'] === 'polite', 'the Copied feedback is not announced')
   assert(updated.props?.['data-state'] === 'done', 'the copied card did not enter its done state')
 })
 

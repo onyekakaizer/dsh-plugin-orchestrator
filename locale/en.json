@@ -5,5 +5,6 @@
     "detail": "docs/DETAIL.md"
   },
   "attach.preview": "Preview image",
-  "attach.closePreview": "Close preview"
+  "attach.closePreview": "Close preview",
+  "action.jumpToLatest": "Jump to latest"
 }

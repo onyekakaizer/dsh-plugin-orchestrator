@@ -5,5 +5,6 @@
     "detail": "docs/DETAIL.md"
   },
   "attach.preview": "预览图片",
-  "attach.closePreview": "关闭预览"
+  "attach.closePreview": "关闭预览",
+  "action.jumpToLatest": "跳到最新"
 }
