@@ -6,6 +6,10 @@ space for ideas, and can hand any reply straight to the worker session you are l
 
 ![The Orchestrator tab in the right sidebar](docs/preview.svg)
 
+![The Orchestrator panel in a real session](docs/panel-in-session.webp)
+
+The right panel is the Orchestrator running beside a live worker session in another workspace.
+
 ## What it adds
 
 The bundle registers a right-Sidebar tab type (`orchestrator`) and renders the whole panel
