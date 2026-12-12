@@ -2419,6 +2419,16 @@ await test('the composer starts compact and grows with multi-line input', async 
   assert(css.includes('overflow-y:auto'), 'the clamped composer does not scroll')
 })
 
+await test('the assistant reply column is centered', () => {
+  const style = findAllIn(client.tree(), node => node.type === 'style')[0]
+  const css = textIn(style)
+  const assistant = /\.orch-msg\[data-role="assistant"\] \.orch-bubble \{([^}]*)\}/.exec(css)
+  assert(assistant !== null, 'the assistant bubble has no style rule')
+  assert(assistant[1].includes('align-self:stretch'), 'the assistant bubble does not stretch across the column')
+  assert(assistant[1].includes('max-width:860px'), 'the assistant column has no width cap')
+  assert(assistant[1].includes('margin:0 auto'), 'the assistant column is not centered')
+})
+
 await test('the composer clamps at its maximum and scrolls internally', async () => {
   const node = composerNode()
   node.value = 'Long line\n'.repeat(40)
