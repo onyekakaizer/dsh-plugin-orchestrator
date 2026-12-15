@@ -1459,6 +1459,60 @@ await test('a version 1 store migrates effort without losing threads', async () 
     && stored.threads['th-legacy'].messages[0].text === 'old question', 'the round trip lost messages')
 })
 
+await test('the exact opencode-go GLM-5.3-Flash route resolves its reasoning efforts', async () => {
+  const resolved = []
+  const opencodeLlm = {
+    listProviders: () => [{ id: 'opencode-go', name: 'opencode-go' }],
+    listModels: async (provider) => provider === 'opencode-go'
+      ? [{ id: 'glm-5.3-flash', name: 'GLM-5.3-Flash' }]
+      : [],
+    resolveModelInfo: async (provider, model) => {
+      resolved.push({ provider, model })
+      return {
+        provider,
+        id: model,
+        name: 'GLM-5.3-Flash',
+        reasoning: {
+          efforts: [
+            { id: 'low', name: 'Low' },
+            { id: 'high', name: 'High' },
+            { id: 'max', name: 'Max' },
+          ],
+          defaultEffort: 'high',
+        },
+      }
+    },
+    stream: async function* () {
+      yield { type: 'finish', reason: { kind: 'stop' } }
+    },
+  }
+  const opencodeServices = {
+    ...services,
+    agentDefaultModel: {
+      currentSelection: () => ({ provider: 'opencode-go', model: 'glm-5.3-flash', reasoningEffort: 'high' }),
+    },
+  }
+  const opencodeHome = join(home, 'opencode-catalog')
+  const previous = process.env.DSH_HOME
+  process.env.DSH_HOME = opencodeHome
+  let opencodeHost
+  try {
+    opencodeHost = await mountHost(opencodeServices, { cacheBust: '?opencode-catalog=1', llm: opencodeLlm })
+  } finally {
+    process.env.DSH_HOME = previous
+  }
+  assert(resolved.length === 0, 'the catalog resolved a model before bootstrap')
+  const { json } = await opencodeHost.post({ op: 'bootstrap' })
+  assert(json.ok === true, `bootstrap failed: ${json.error}`)
+  assert(resolved.some(call => call.provider === 'opencode-go' && call.model === 'glm-5.3-flash'),
+    `the exact route was not resolved: ${JSON.stringify(resolved)}`)
+  const group = json.models.find(entry => entry.id === 'opencode-go')
+  const model = group?.models?.find(entry => entry.id === 'glm-5.3-flash')
+  assert(model?.reasoning?.efforts?.map(entry => entry.id).join(',') === 'low,high,max',
+    `the opencode-go efforts did not reach the catalog: ${JSON.stringify(model)}`)
+  assert(model?.reasoning?.defaultEffort === 'high', 'the opencode-go default effort was lost')
+})
+
 await rm(home, { recursive: true, force: true })
 
 /* ------------------------------------------------------------ client tests -- */
@@ -2411,6 +2465,13 @@ await test('the model popover offers per-thread reasoning effort and hides it fo
   })
   await effortClient.settle()
   const messageCount = findAllIn(effortClient.tree(), node => node.props?.className === 'orch-msg').length
+  const modelLabelText = () => {
+    const label = findAllIn(effortClient.tree(), node => node.props?.className === 'orch-model-label')[0]
+    assert(label !== undefined, 'the model trigger label is missing')
+    return String(textIn(label))
+  }
+  assert(modelLabelText() === 'Demo One effort.high',
+    `the trigger label lost the explicit effort: ${modelLabelText()}`)
   const openMenu = async () => {
     const trigger = findAllIn(effortClient.tree(), node => node.props?.className === 'orch-model-trigger')[0]
     assert(trigger !== undefined, 'the model trigger is missing')
@@ -2419,6 +2480,14 @@ await test('the model popover offers per-thread reasoning effort and hides it fo
   }
 
   await openMenu()
+  const menu = findAllIn(effortClient.tree(), node => node.props?.className === 'orch-model-menu')[0]
+  assert(menu !== undefined, 'the model popover is missing')
+  const orderedGroups = findAllIn(menu, node => node.props?.className === 'orch-effort'
+    || node.props?.className === 'orch-model-group')
+  assert(orderedGroups[0]?.props?.className === 'orch-effort',
+    'the effort group does not render above the model groups')
+  assert(orderedGroups.some(node => node.props?.className === 'orch-model-group'),
+    'the popover lost its model groups')
   const group = findAllIn(effortClient.tree(), node => node.props?.className === 'orch-effort')[0]
   assert(group !== undefined, 'the effort section is missing')
   assert(group.props['aria-label'] === 'effort.label', 'the effort group has no label')
@@ -2448,6 +2517,8 @@ await test('the model popover offers per-thread reasoning effort and hides it fo
   await effortClient.settle()
   call = effortClient.calls.filter(entry => entry.op === 'setEffort').at(-1)
   assert(call?.effort === '', 'the default effort did not select the omit sentinel')
+  assert(modelLabelText() === 'Demo One',
+    `the trigger label kept an effort word for the omit default: ${modelLabelText()}`)
 
   const unsupported = findAllIn(effortClient.tree(), node => node.props?.className === 'orch-model-row'
     && String(textIn(node)).includes('Demo Two'))[0]
@@ -2459,11 +2530,13 @@ await test('the model popover offers per-thread reasoning effort and hides it fo
   await openMenu()
   assert(findAllIn(effortClient.tree(), node => node.props?.className === 'orch-effort').length === 0,
     'the effort section stayed visible for an unsupported model')
+  assert(modelLabelText() === 'Demo Two',
+    `the trigger label kept an effort word after a model switch: ${modelLabelText()}`)
   assert(findAllIn(effortClient.tree(), node => node.props?.className === 'orch-msg').length === messageCount,
     'switching models reset the transcript')
 })
 
-await test('pasting files focuses the composer and highlights it until typing', async () => {
+await test('pasting files focuses the composer', async () => {
   const pasteClient = await mountClient()
   await pasteClient.settle()
   await withFakeDocument(async (doc) => {
@@ -2481,17 +2554,10 @@ await test('pasting files focuses the composer and highlights it until typing', 
     assert(prevented === true, 'paste did not prevent the browser default')
     const textarea = findAllIn(pasteClient.tree(), node => node.props?.className === 'orch-input')[0]
     assert(doc.activeElement === textarea, 'paste did not focus the textarea')
-    let shell = findAllIn(pasteClient.tree(), node => node.props?.className === 'orch-composer')[0]
-    assert(shell.props['data-attention'] === 'true', 'paste did not highlight the composer')
-
-    textarea.props.onChange({ target: { value: 'keep typing' } })
-    await pasteClient.settle()
-    shell = findAllIn(pasteClient.tree(), node => node.props?.className === 'orch-composer')[0]
-    assert(shell.props['data-attention'] === 'false', 'typing did not clear the composer highlight')
   })
 })
 
-await test('dropping files focuses the composer and clears the highlight when the dock empties', async () => {
+await test('dropping files focuses the composer and its remove control empties the dock', async () => {
   const dropClient = await mountClient()
   await dropClient.settle()
   await withFakeDocument(async (doc) => {
@@ -2509,19 +2575,17 @@ await test('dropping files focuses the composer and clears the highlight when th
     assert(prevented === true, 'drop did not prevent the browser default')
     const textarea = findAllIn(dropClient.tree(), node => node.props?.className === 'orch-input')[0]
     assert(doc.activeElement === textarea, 'drop did not focus the textarea')
-    let shell = findAllIn(dropClient.tree(), node => node.props?.className === 'orch-composer')[0]
-    assert(shell.props['data-attention'] === 'true', 'drop did not highlight the composer')
+    assert(dockChips(dropClient.tree()).length === 1, 'the dropped chip is missing from the dock')
 
     const remove = findAllIn(dropClient.tree(), node => node.props?.className === 'orch-attach-remove')[0]
     assert(remove !== undefined, 'the dropped chip has no remove control')
     remove.props.onClick()
     await dropClient.settle()
-    shell = findAllIn(dropClient.tree(), node => node.props?.className === 'orch-composer')[0]
-    assert(shell.props['data-attention'] === 'false', 'emptying the dock did not clear the composer highlight')
+    assert(dockChips(dropClient.tree()).length === 0, 'the remove control did not empty the dock')
   })
 })
 
-await test('an empty file does not steal focus or highlight the composer', async () => {
+await test('an empty file does not steal focus from the composer', async () => {
   const focusClient = await mountClient()
   await focusClient.settle()
   await withFakeDocument(async (doc) => {
@@ -2539,8 +2603,6 @@ await test('an empty file does not steal focus or highlight the composer', async
 
     assert(prevented === true, 'paste did not prevent the browser default')
     assert(doc.activeElement === sentinel, 'a rejected file stole focus from the active element')
-    const shell = findAllIn(focusClient.tree(), node => node.props?.className === 'orch-composer')[0]
-    assert(shell.props['data-attention'] === 'false', 'a rejected file highlighted the composer')
   })
 })
 

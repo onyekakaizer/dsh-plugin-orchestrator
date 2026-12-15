@@ -341,7 +341,7 @@ window.__ModuleLoader__.load({
 .orch-model-group { padding:4px 8px 2px; font-size:10px; font-weight:600; letter-spacing:.06em; text-transform:uppercase; color:var(--dsw-alias-label-tertiary); }
 .orch-model-row { display:flex; align-items:center; gap:6px; width:100%; min-width:0; text-align:left; padding:5px 8px; border-radius:8px; border:1px solid transparent; background:transparent; color:var(--dsw-alias-label-primary); font:inherit; font-size:12px; line-height:1.3; cursor:pointer; }
 .orch-model-row:hover { background:var(--dsw-alias-interactive-bg-hover); }
-.orch-effort { display:flex; flex-direction:column; gap:4px; margin-top:2px; padding:4px 0 0; border-top:1px solid var(--dsw-alias-border-l1); }
+.orch-effort { display:flex; flex-direction:column; gap:4px; margin-bottom:2px; padding:0 0 4px; border-bottom:1px solid var(--dsw-alias-border-l1); }
 .orch-effort-options { display:flex; flex-wrap:wrap; gap:4px; padding:0 8px 4px; }
 .orch-effort-option { appearance:none; font:inherit; font-size:11px; line-height:1; padding:4px 8px; border-radius:999px; border:1px solid var(--dsw-alias-border-l1); background:transparent; color:var(--dsw-alias-label-secondary); cursor:pointer; }
 .orch-effort-option:hover:not(:disabled) { background:var(--dsw-alias-interactive-bg-hover); color:var(--dsw-alias-label-primary); }
@@ -501,9 +501,6 @@ body[data-ds-dark-theme] .orch-code-confirm { border-bottom-color:var(--dsw-alia
 .orch-attach-open { flex:0 0 auto; }
 .orch-composer[data-dragging="true"] { outline:1px dashed var(--dsw-alias-brand-primary); outline-offset:-4px; border-radius:10px; }
 .orch-composer { flex:0 0 auto; padding:8px 12px 10px; border-top:1px solid var(--dsw-alias-border-l1); display:flex; flex-direction:column; gap:6px; }
-.orch-composer[data-attention="true"] { box-shadow:inset 0 0 0 1px var(--dsw-alias-brand-primary); animation:orch-attention 1.6s ease-out; }
-@keyframes orch-attention { 0% { box-shadow:inset 0 0 0 2px var(--dsw-alias-brand-primary); } 100% { box-shadow:inset 0 0 0 1px var(--dsw-alias-brand-primary); } }
-@media (prefers-reduced-motion: reduce) { .orch-composer[data-attention="true"] { animation:none; } }
 .orch-util { display:flex; align-items:center; flex-wrap:wrap; row-gap:6px; gap:6px; min-width:0; }
 .orch-util-left { display:flex; align-items:center; flex-wrap:wrap; gap:6px; min-width:0; flex:1 1 auto; }
 .orch-util-right { display:flex; align-items:center; gap:4px; flex:0 0 auto; margin-left:auto; }
@@ -1251,7 +1248,6 @@ body[data-ds-dark-theme] .orch-code-confirm { border-bottom-color:var(--dsw-alia
       const [modelMenu, setModelMenu] = useState(false)
       const [attachmentQueue, setAttachmentQueue] = useState([])
       const [preparingAttachments, setPreparingAttachments] = useState(0)
-      const [composerAttention, setComposerAttention] = useState(false)
       const [previewImage, setPreviewImage] = useState(null)
       const [showJumpToLatest, setShowJumpToLatest] = useState(false)
       const [tooltip, setTooltip] = useState(null)
@@ -1261,7 +1257,6 @@ body[data-ds-dark-theme] .orch-code-confirm { border-bottom-color:var(--dsw-alia
       const abortRef = useRef(null)
       const attachmentQueueRef = useRef([])
       const attachmentWorkRef = useRef(Promise.resolve())
-      const attentionTimerRef = useRef(null)
       const fileRef = useRef(null)
       const modelRef = useRef(null)
       const rootRef = useRef(null)
@@ -1280,15 +1275,6 @@ body[data-ds-dark-theme] .orch-code-confirm { border-bottom-color:var(--dsw-alia
         setUi(current => ({ ...current, ...patch }))
       }, [])
 
-      /** Cancel the composer attention nudge and its pending timer. */
-      const clearComposerAttention = useCallback(() => {
-        if (attentionTimerRef.current !== null) {
-          globalThis.clearTimeout(attentionTimerRef.current)
-          attentionTimerRef.current = null
-        }
-        setComposerAttention(current => (current === true ? false : current))
-      }, [])
-
       /**
        * Replace the attachment queue in one place.
        *
@@ -1300,8 +1286,7 @@ body[data-ds-dark-theme] .orch-code-confirm { border-bottom-color:var(--dsw-alia
         const next = typeof update === 'function' ? update(attachmentQueueRef.current) : update
         attachmentQueueRef.current = next
         setAttachmentQueue(next)
-        if (next.length === 0) clearComposerAttention()
-      }, [clearComposerAttention])
+      }, [])
 
       /** Show the drawn tooltip above the [data-tip] anchor under the pointer. */
       const onTooltipOver = useCallback((event) => {
@@ -1404,14 +1389,6 @@ body[data-ds-dark-theme] .orch-code-confirm { border-bottom-color:var(--dsw-alia
           const queued = (await Promise.all(jobs)).filter(Boolean)
           if (queued.length > 0) {
             updateAttachmentQueue(current => [...current, ...queued].slice(-MAX_ATTACHMENTS))
-            if (previewImage === null) {
-              if (attentionTimerRef.current !== null) globalThis.clearTimeout(attentionTimerRef.current)
-              setComposerAttention(true)
-              attentionTimerRef.current = globalThis.setTimeout(() => {
-                attentionTimerRef.current = null
-                setComposerAttention(false)
-              }, 1600)
-            }
           }
           if (problems.length > 0) setError(problems.join(' '))
         })
@@ -1553,14 +1530,6 @@ body[data-ds-dark-theme] .orch-code-confirm { border-bottom-color:var(--dsw-alia
         doc?.addEventListener?.('keydown', onKeyDown, true)
         return () => doc?.removeEventListener?.('keydown', onKeyDown, true)
       }, [tooltip])
-
-      /** Drop the composer attention timer with the panel. */
-      useEffect(() => () => {
-        if (attentionTimerRef.current !== null) {
-          globalThis.clearTimeout(attentionTimerRef.current)
-          attentionTimerRef.current = null
-        }
-      }, [])
 
       /** Keep the transcript pinned to its newest row. */
       useEffect(() => {
@@ -2331,6 +2300,17 @@ body[data-ds-dark-theme] .orch-code-confirm { border-bottom-color:var(--dsw-alia
         }, translate('mode.idea')))
 
       const currentEffort = thread?.effort ?? ''
+      const currentEffortLabel = currentEffort === ''
+        ? ''
+        : (() => {
+          const key = EFFORT_LABEL_KEYS[currentEffort]
+          if (key !== undefined) return translate(key)
+          const option = effortInfo?.efforts.find(entry => entry.id === currentEffort)
+          return typeof option?.name === 'string' && option.name !== '' ? option.name : currentEffort
+        })()
+      const triggerLabel = currentModelLabel === null
+        ? translate('header.model')
+        : currentEffortLabel === '' ? currentModelLabel : `${currentModelLabel} ${currentEffortLabel}`
       const effortSection = effortInfo === null
         ? null
         : h('div', { className: 'orch-effort', role: 'group', 'aria-label': translate('effort.label') },
@@ -2386,10 +2366,11 @@ body[data-ds-dark-theme] .orch-code-confirm { border-bottom-color:var(--dsw-alia
             setModelMenu(value => !value)
           },
         },
-        h('span', { className: 'orch-model-label' }, currentModelLabel ?? translate('header.model')),
+        h('span', { className: 'orch-model-label' }, triggerLabel),
         h(Chevron)),
         modelMenu
           ? h('div', { className: 'orch-model-menu', role: 'menu', 'aria-label': translate('header.model') },
+            effortSection,
             models.length === 0
               ? h('div', { className: 'orch-model-group' }, translate('header.noModels'))
               : models.map(group => h(React.Fragment, { key: group.id },
@@ -2405,8 +2386,7 @@ body[data-ds-dark-theme] .orch-code-confirm { border-bottom-color:var(--dsw-alia
                 },
                 h('span', { className: 'orch-model-check' },
                   group.id === thread?.provider && entry.id === thread?.model ? h(MiniIcon, { name: 'check' }) : null),
-                h('span', { className: 'orch-model-name' }, entry.name ?? entry.id))))),
-            effortSection)
+                h('span', { className: 'orch-model-name' }, entry.name ?? entry.id))))))
           : null)
 
       const railRow = (entry) => h('div', {
@@ -2909,7 +2889,6 @@ body[data-ds-dark-theme] .orch-code-confirm { border-bottom-color:var(--dsw-alia
       const composer = h('div', {
         className: 'orch-composer',
         'data-dragging': dragging ? 'true' : 'false',
-        'data-attention': composerAttention ? 'true' : 'false',
         onDragOver: (event) => {
           if (event?.dataTransfer === undefined) return
           event.preventDefault()
@@ -2944,7 +2923,6 @@ body[data-ds-dark-theme] .orch-code-confirm { border-bottom-color:var(--dsw-alia
             textareaRef.current = event.target
             resizeComposer(event.target, value)
             setDraft(value)
-            clearComposerAttention()
           },
           onKeyDown: onComposerKeyDown,
         }),
