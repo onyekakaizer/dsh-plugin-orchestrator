@@ -2465,13 +2465,22 @@ await test('the model popover offers per-thread reasoning effort and hides it fo
   })
   await effortClient.settle()
   const messageCount = findAllIn(effortClient.tree(), node => node.props?.className === 'orch-msg').length
-  const modelLabelText = () => {
-    const label = findAllIn(effortClient.tree(), node => node.props?.className === 'orch-model-label')[0]
-    assert(label !== undefined, 'the model trigger label is missing')
-    return String(textIn(label))
+  const triggerParts = () => {
+    const trigger = findAllIn(effortClient.tree(), node => node.props?.className === 'orch-model-trigger')[0]
+    assert(trigger !== undefined, 'the model trigger is missing')
+    const name = findAllIn(trigger, node => node.props?.className === 'orch-model-name-part')[0]
+    const effort = findAllIn(trigger, node => node.props?.className === 'orch-model-effort')[0]
+    return { trigger, name, effort }
   }
-  assert(modelLabelText() === 'Demo One effort.high',
-    `the trigger label lost the explicit effort: ${modelLabelText()}`)
+  const initialTrigger = triggerParts()
+  assert(initialTrigger.name !== undefined && String(textIn(initialTrigger.name)) === 'Demo One',
+    'the trigger model name span is missing or wrong')
+  assert(initialTrigger.effort !== undefined && String(textIn(initialTrigger.effort)) === 'effort.high',
+    'the trigger effort span is missing or wrong')
+  assert(String(textIn(initialTrigger.trigger)) === 'Demo One effort.high',
+    `the trigger combined text changed: ${String(textIn(initialTrigger.trigger))}`)
+  assert(initialTrigger.trigger.props['aria-label'] === 'header.model: Demo One effort.high',
+    `the trigger aria label does not name the selection: ${initialTrigger.trigger.props['aria-label']}`)
   const openMenu = async () => {
     const trigger = findAllIn(effortClient.tree(), node => node.props?.className === 'orch-model-trigger')[0]
     assert(trigger !== undefined, 'the model trigger is missing')
@@ -2517,8 +2526,12 @@ await test('the model popover offers per-thread reasoning effort and hides it fo
   await effortClient.settle()
   call = effortClient.calls.filter(entry => entry.op === 'setEffort').at(-1)
   assert(call?.effort === '', 'the default effort did not select the omit sentinel')
-  assert(modelLabelText() === 'Demo One',
-    `the trigger label kept an effort word for the omit default: ${modelLabelText()}`)
+  const omitTrigger = triggerParts()
+  assert(omitTrigger.name !== undefined && String(textIn(omitTrigger.name)) === 'Demo One',
+    `the trigger model name changed for the omit default: ${String(textIn(omitTrigger.name))}`)
+  assert(omitTrigger.effort === undefined, 'the effort span rendered for the omit default')
+  assert(omitTrigger.trigger.props['aria-label'] === 'header.model: Demo One',
+    `the trigger aria label kept the omit effort: ${omitTrigger.trigger.props['aria-label']}`)
 
   const unsupported = findAllIn(effortClient.tree(), node => node.props?.className === 'orch-model-row'
     && String(textIn(node)).includes('Demo Two'))[0]
@@ -2530,10 +2543,44 @@ await test('the model popover offers per-thread reasoning effort and hides it fo
   await openMenu()
   assert(findAllIn(effortClient.tree(), node => node.props?.className === 'orch-effort').length === 0,
     'the effort section stayed visible for an unsupported model')
-  assert(modelLabelText() === 'Demo Two',
-    `the trigger label kept an effort word after a model switch: ${modelLabelText()}`)
+  const switchedTrigger = triggerParts()
+  assert(switchedTrigger.name !== undefined && String(textIn(switchedTrigger.name)) === 'Demo Two',
+    `the trigger model name changed after a model switch: ${String(textIn(switchedTrigger.name))}`)
+  assert(switchedTrigger.effort === undefined, 'the effort span survived a switch to an unsupported model')
   assert(findAllIn(effortClient.tree(), node => node.props?.className === 'orch-msg').length === messageCount,
     'switching models reset the transcript')
+})
+
+await test('the model trigger keeps a long model name and its effort word apart', async () => {
+  const longName = 'DeepSeek V4.1 Flash Long Context Preview'
+  const longClient = await mountClient({
+    effort: 'high',
+    models: [{
+      id: 'demo',
+      name: 'Demo',
+      models: [{
+        id: 'demo-1',
+        name: longName,
+        reasoning: {
+          efforts: [{ id: 'high', name: 'High' }],
+          defaultEffort: 'high',
+        },
+      }],
+    }],
+  })
+  await longClient.settle()
+  const trigger = findAllIn(longClient.tree(), node => node.props?.className === 'orch-model-trigger')[0]
+  assert(trigger !== undefined, 'the model trigger is missing')
+  const namePart = findAllIn(trigger, node => node.props?.className === 'orch-model-name-part')[0]
+  const effortPart = findAllIn(trigger, node => node.props?.className === 'orch-model-effort')[0]
+  assert(namePart !== undefined && String(textIn(namePart)) === longName,
+    'the long model name is not in its own span')
+  assert(effortPart !== undefined && String(textIn(effortPart)) === 'effort.high',
+    'the effort word is not in its own span')
+  assert(String(textIn(trigger)) === `${longName} effort.high`,
+    `the long trigger text changed: ${String(textIn(trigger))}`)
+  assert(trigger.props['aria-label'] === `header.model: ${longName} effort.high`,
+    `the long trigger aria label lost the selection: ${trigger.props['aria-label']}`)
 })
 
 await test('pasting files focuses the composer', async () => {

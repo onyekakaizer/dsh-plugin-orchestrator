@@ -331,12 +331,13 @@ window.__ModuleLoader__.load({
 .orch-btn[data-tone="accent"]:hover:not(:disabled) { background:var(--dsw-alias-interactive-bg-hover-accent); }
 .orch-btn[data-tone="danger"] { border-color:var(--dsw-alias-state-error-primary); color:var(--dsw-alias-state-error-primary); background:transparent; }
 .orch-model-anchor { position:relative; display:inline-flex; align-items:center; flex:0 0 auto; min-width:0; }
-.orch-model-trigger { appearance:none; display:inline-flex; align-items:center; gap:4px; max-width:150px; min-width:0; font:inherit; font-size:11px; line-height:1; padding:5px 7px; border-radius:8px; border:1px solid transparent; background:transparent; color:var(--dsw-alias-label-secondary); cursor:pointer; }
+.orch-model-trigger { appearance:none; display:inline-flex; align-items:center; gap:4px; max-width:min(220px, 50vw); min-width:0; font:inherit; font-size:11px; line-height:1; padding:5px 7px; border-radius:8px; border:1px solid transparent; background:transparent; color:var(--dsw-alias-label-secondary); cursor:pointer; }
 .orch-model-trigger:hover:not(:disabled) { background:var(--dsw-alias-interactive-bg-hover); color:var(--dsw-alias-label-primary); }
 .orch-model-trigger:focus-visible { outline:2px solid var(--dsw-alias-brand-primary); outline-offset:1px; }
 .orch-model-trigger:disabled { opacity:.55; cursor:default; }
 .orch-model-trigger svg { flex:0 0 auto; color:var(--dsw-alias-menu-icon); }
-.orch-model-label { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.orch-model-name-part { flex:0 1 auto; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.orch-model-effort { flex:0 0 auto; white-space:nowrap; }
 .orch-model-menu { position:absolute; right:0; bottom:calc(100% + 6px); z-index:40; min-width:210px; max-width:min(280px, 90vw); max-height:260px; overflow-y:auto; display:flex; flex-direction:column; gap:1px; padding:4px; border-radius:10px; border:1px solid var(--dsw-alias-border-l2); background:var(--dsw-alias-bg-overlay); }
 .orch-model-group { padding:4px 8px 2px; font-size:10px; font-weight:600; letter-spacing:.06em; text-transform:uppercase; color:var(--dsw-alias-label-tertiary); }
 .orch-model-row { display:flex; align-items:center; gap:6px; width:100%; min-width:0; text-align:left; padding:5px 8px; border-radius:8px; border:1px solid transparent; background:transparent; color:var(--dsw-alias-label-primary); font:inherit; font-size:12px; line-height:1.3; cursor:pointer; }
@@ -2308,9 +2309,8 @@ body[data-ds-dark-theme] .orch-code-confirm { border-bottom-color:var(--dsw-alia
           const option = effortInfo?.efforts.find(entry => entry.id === currentEffort)
           return typeof option?.name === 'string' && option.name !== '' ? option.name : currentEffort
         })()
-      const triggerLabel = currentModelLabel === null
-        ? translate('header.model')
-        : currentEffortLabel === '' ? currentModelLabel : `${currentModelLabel} ${currentEffortLabel}`
+      const modelName = currentModelLabel ?? translate('header.model')
+      const triggerLabel = currentEffortLabel === '' ? modelName : `${modelName} ${currentEffortLabel}`
       const effortSection = effortInfo === null
         ? null
         : h('div', { className: 'orch-effort', role: 'group', 'aria-label': translate('effort.label') },
@@ -2357,7 +2357,7 @@ body[data-ds-dark-theme] .orch-code-confirm { border-bottom-color:var(--dsw-alia
           className: 'orch-model-trigger',
           'aria-haspopup': 'menu',
           'aria-expanded': modelMenu,
-          'aria-label': translate('header.model'),
+          'aria-label': `${translate('header.model')}: ${triggerLabel}`,
           title: translate('header.model'),
           disabled: models.length === 0 || thread === null || busy === 'model',
           onClick: () => {
@@ -2366,7 +2366,9 @@ body[data-ds-dark-theme] .orch-code-confirm { border-bottom-color:var(--dsw-alia
             setModelMenu(value => !value)
           },
         },
-        h('span', { className: 'orch-model-label' }, triggerLabel),
+        h('span', { className: 'orch-model-name-part' }, modelName),
+        currentEffortLabel === '' ? null : ' ',
+        currentEffortLabel === '' ? null : h('span', { className: 'orch-model-effort' }, currentEffortLabel),
         h(Chevron)),
         modelMenu
           ? h('div', { className: 'orch-model-menu', role: 'menu', 'aria-label': translate('header.model') },
