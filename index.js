@@ -22,8 +22,8 @@ import { homedir } from 'node:os'
 
 /** Absolute route the Client half calls. */
 const ROUTE_PATH = '/orchestrator'
-/** Store generation written into the data file; a mismatch starts a fresh store. */
-const STORE_VERSION = 1
+/** Store generation written into the data file; older generations migrate on load. */
+const STORE_VERSION = 2
 /** Largest request body accepted, in bytes. */
 const MAX_BODY_BYTES = 32_000_000
 /** Cap on a single stored user message's length. */
@@ -38,6 +38,8 @@ const MAX_LENGTH_CONTINUATIONS = 3
 const LENGTH_CONTINUATION_NUDGE = 'Continue seamlessly from the exact word where you stopped—do not repeat earlier sections.'
 /** Defaults merged under the bundle row's `config`. */
 const DEFAULT_CONFIG = { maxTokens: DEFAULT_MAX_OUTPUT_TOKENS, historyLimit: 30, contextThreshold: 70 }
+/** Adapter effort ids in escalation order, used to map a default onto a model's allowed levels. */
+const EFFORT_ORDER = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']
 
 /** Read-only subcommands of `git` the native inspection tool accepts. */
 const GIT_COMMANDS = ['status', 'diff', 'log', 'show', 'rev-parse', 'ls-files']
@@ -144,7 +146,7 @@ async function respond(ctx, log, store, running, config, req, res) {
       const workspace = await resolveWorkspace(services, body.sessionId, body.activeSessionId)
       const workspaceThread = workspace === undefined
         ? null
-        : toView(await ensureWorkspaceThread(store, workspace, defaultSelection(services)))
+        : toView(await ensureWorkspaceThread(store, workspace, defaultSelection(services), services.llm))
       sendJson(res, 200, {
         ok: true,
         workspace: workspace ?? null,
@@ -354,7 +356,7 @@ async function respond(ctx, log, store, running, config, req, res) {
         sendJson(res, 200, { ok: true, workspace: null, thread: null })
         return
       }
-      const thread = await ensureWorkspaceThread(store, workspace, defaultSelection(services))
+      const thread = await ensureWorkspaceThread(store, workspace, defaultSelection(services), services.llm)
       sendJson(res, 200, { ok: true, workspace, thread: toView(thread) })
       return
     }
@@ -389,7 +391,7 @@ async function respond(ctx, log, store, running, config, req, res) {
       return
     }
     case 'createIdea': {      await store.load()
-      const thread = createIdeaThread(store, defaultSelection(services), body.title)
+      const thread = await createIdeaThread(store, defaultSelection(services), body.title, services.llm)
       await store.save()
       sendJson(res, 200, { ok: true, thread: toView(thread), ideaThreads: listIdeaThreads(store) })
       return
@@ -427,6 +429,33 @@ async function respond(ctx, log, store, running, config, req, res) {
       }
       thread.provider = body.provider
       thread.model = body.model
+      thread.effort = await normalizeEffort(services.llm, body.provider, body.model, thread.effort ?? '')
+      thread.updatedAt = Date.now()
+      await store.save()
+      sendJson(res, 200, { ok: true, thread: toView(thread) })
+      return
+    }
+    case 'setEffort': {
+      await store.load()
+      const thread = store.thread(body.threadId)
+      if (thread === undefined) {
+        sendJson(res, 404, { ok: false, error: 'thread not found' })
+        return
+      }
+      if (typeof body.effort !== 'string') {
+        sendJson(res, 400, { ok: false, error: 'effort must be a string' })
+        return
+      }
+      const effort = body.effort.trim()
+      if (effort !== '') {
+        const selection = threadSelection(thread, services)
+        const reasoning = await resolveModelReasoning(services.llm, selection.provider, selection.model)
+        if (reasoning === undefined || reasoning.efforts.some(entry => entry.id === effort) === false) {
+          sendJson(res, 400, { ok: false, error: 'the selected model does not support that reasoning effort' })
+          return
+        }
+      }
+      thread.effort = effort
       thread.updatedAt = Date.now()
       await store.save()
       sendJson(res, 200, { ok: true, thread: toView(thread) })
@@ -456,7 +485,7 @@ async function respond(ctx, log, store, running, config, req, res) {
         sendJson(res, 200, { ok: false, error: 'no workspace is open in the left sidebar' })
         return
       }
-      const target = await ensureWorkspaceThread(store, workspace, defaultSelection(services))
+      const target = await ensureWorkspaceThread(store, workspace, defaultSelection(services), services.llm)
       const summary = await summarizeIdea(services.llm, thread, config)
       const now = Date.now()
       target.messages.push({
@@ -753,9 +782,75 @@ function stitchText(before, after) {
 /* ---------------------------------------------------------------- models -- */
 
 /**
+ * Normalize one exact model's reasoning metadata from the Host adapter.
+ * @param llm - the `llm` service, when mounted.
+ * @param provider - provider route id.
+ * @param model - exact model id.
+ * @returns `{ efforts, defaultEffort? }`, or undefined when the model cannot select an effort.
+ */
+async function resolveModelReasoning(llm, provider, model) {
+  if (llm === undefined || typeof llm.resolveModelInfo !== 'function') return undefined
+  try {
+    const info = await llm.resolveModelInfo(provider, model)
+    const reasoning = isRecord(info) ? info.reasoning : undefined
+    if (isRecord(reasoning) === false || Array.isArray(reasoning.efforts) === false) return undefined
+    const efforts = reasoning.efforts
+      .filter(effort => isRecord(effort) && typeof effort.id === 'string' && effort.id !== '')
+      .map(effort => ({
+        id: effort.id,
+        name: firstString(effort.name) ?? effort.id,
+        ...(firstString(effort.description) ? { description: firstString(effort.description) } : {}),
+      }))
+    if (efforts.length === 0) return undefined
+    const defaultEffort = firstString(reasoning.defaultEffort)
+    return { efforts, ...(defaultEffort ? { defaultEffort } : {}) }
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * Map one effort value onto a model's allowed levels.
+ *
+ * An empty value means omit the request field. A non-empty value is kept when
+ * the model offers it, otherwise it maps to the closest offered level, or to
+ * the adapter default when the id is not in the common escalation order.
+ * @param llm - the `llm` service, when mounted.
+ * @param provider - provider route id.
+ * @param model - exact model id.
+ * @param effort - requested effort id, or empty for omit.
+ * @returns the allowed effort id, or empty for omit.
+ */
+async function normalizeEffort(llm, provider, model, effort) {
+  const requested = typeof effort === 'string' ? effort.trim() : ''
+  if (requested === '') return ''
+  const reasoning = await resolveModelReasoning(llm, provider, model)
+  if (reasoning === undefined) return ''
+  const ids = reasoning.efforts.map(entry => entry.id)
+  if (ids.includes(requested)) return requested
+  const target = EFFORT_ORDER.indexOf(requested)
+  if (target >= 0) {
+    let closest
+    let bestDistance = Infinity
+    for (const id of ids) {
+      const index = EFFORT_ORDER.indexOf(id)
+      if (index < 0) continue
+      const distance = Math.abs(index - target)
+      if (distance < bestDistance) {
+        closest = id
+        bestDistance = distance
+      }
+    }
+    if (closest !== undefined) return closest
+  }
+  if (reasoning.defaultEffort !== undefined && ids.includes(reasoning.defaultEffort)) return reasoning.defaultEffort
+  return ''
+}
+
+/**
  * Read the configured provider/model catalog.
  * @param llm - the `llm` service, when mounted.
- * @returns provider groups with their advertised models.
+ * @returns provider groups with their advertised models and exact effort capabilities.
  */
 async function modelCatalog(llm) {
   if (llm === undefined) return []
@@ -766,14 +861,19 @@ async function modelCatalog(llm) {
       .then(() => llm.listModels(provider.id))
       .then(list => Array.isArray(list) ? list : [])
       .catch(() => [])
-    groups.push({
-      id: provider.id,
-      name: provider.name ?? provider.id,
-      models: models.map(model => ({
+    const entries = await Promise.all(models.map(async model => {
+      const reasoning = await resolveModelReasoning(llm, provider.id, model.id)
+      return {
         id: model.id,
         name: model.name ?? model.id,
         ...(typeof model.description === 'string' ? { description: model.description } : {}),
-      })),
+        ...(reasoning === undefined ? {} : { reasoning }),
+      }
+    }))
+    groups.push({
+      id: provider.id,
+      name: provider.name ?? provider.id,
+      models: entries,
     })
   }
   return groups
@@ -782,26 +882,28 @@ async function modelCatalog(llm) {
 /**
  * The deployment default selection, when the service exposes one.
  * @param services - lazily read Host services.
- * @returns provider and model ids, possibly empty.
+ * @returns provider, model, and optional reasoning effort, possibly empty.
  */
 function defaultSelection(services) {
   const selection = safeCall(() => services.agentDefaultModel?.currentSelection()) ?? {}
   const provider = firstString(selection.provider, selection.providerId, selection.providerID)
   const model = firstString(selection.model, selection.modelId, selection.modelID)
-  return { provider, model }
+  const effort = firstString(selection.reasoningEffort, selection.reasoning_effort, selection.effort) ?? ''
+  return { provider, model, effort }
 }
 
 /**
  * The selection a thread uses, falling back to the deployment default.
  * @param thread - thread record.
  * @param services - lazily read Host services.
- * @returns the effective provider and model ids.
+ * @returns the effective provider, model, and effort ids.
  */
 function threadSelection(thread, services) {
   const fallback = defaultSelection(services)
   return {
     provider: thread.provider || fallback.provider,
     model: thread.model || fallback.model,
+    effort: typeof thread.effort === 'string' ? thread.effort : '',
   }
 }
 
@@ -1822,6 +1924,10 @@ async function runOrchestratorTurn(input) {
     const request = {
       provider: selection.provider,
       model: selection.model,
+      // Empty means omit the field so the provider or adapter default applies.
+      ...(typeof selection.effort === 'string' && selection.effort !== ''
+        ? { reasoningEffort: selection.effort }
+        : {}),
       // Some provider routes require a stable session identity for routing and
       // prompt-cache reuse; an orchestrator thread is not a DSH Session, so it
       // carries its own.
@@ -2864,7 +2970,10 @@ function createStore(ctx, log) {
       opening ??= (async () => {
         try {
           const parsed = JSON.parse(await readFile(file, 'utf8'))
-          if (isRecord(parsed) && parsed.version === STORE_VERSION && isRecord(parsed.threads)) {
+          // Version 1 predates per-thread effort; its threads load with the
+          // omit sentinel and are rewritten as version 2 on the next save.
+          if (isRecord(parsed) && (parsed.version === 1 || parsed.version === STORE_VERSION) && isRecord(parsed.threads)) {
+            data.version = STORE_VERSION
             for (const [id, thread] of Object.entries(parsed.threads)) {
               const normalized = normalizeThread(thread, id)
               if (normalized !== undefined) data.threads[id] = normalized
@@ -2965,6 +3074,7 @@ function normalizeThread(value, id) {
     workspaceName: mode === 'workspace' ? firstString(value.workspaceName) ?? fallbackName : null,
     provider: firstString(value.provider) ?? '',
     model: firstString(value.model) ?? '',
+    effort: firstString(value.effort) ?? '',
     routingSessionId: firstString(value.routingSessionId) ?? newRoutingSessionId(),
     summary: firstString(value.summary) ?? '',
     messages,
@@ -3025,7 +3135,7 @@ function normalizeAttachment(value) {
  * @param selection - default provider/model.
  * @returns the thread record.
  */
-async function ensureWorkspaceThread(store, workspace, selection) {
+async function ensureWorkspaceThread(store, workspace, selection, llm) {
   const existing = store.all()
     .filter(thread => thread.mode === 'workspace' && thread.workspacePath === workspace.path)
     .sort((a, b) => b.updatedAt - a.updatedAt)[0]
@@ -3034,6 +3144,7 @@ async function ensureWorkspaceThread(store, workspace, selection) {
     return existing
   }
   const now = Date.now()
+  const effort = await normalizeEffort(llm, selection.provider, selection.model, selection.effort ?? '')
   const created = store.add({
     id: `th_${randomUUID()}`,
     mode: 'workspace',
@@ -3042,6 +3153,7 @@ async function ensureWorkspaceThread(store, workspace, selection) {
     workspaceName: workspace.name,
     provider: selection.provider,
     model: selection.model,
+    effort,
     routingSessionId: newRoutingSessionId(),
     summary: '',
     messages: [],
@@ -3059,8 +3171,9 @@ async function ensureWorkspaceThread(store, workspace, selection) {
  * @param title - optional title.
  * @returns the thread record.
  */
-function createIdeaThread(store, selection, title) {
+async function createIdeaThread(store, selection, title, llm) {
   const now = Date.now()
+  const effort = await normalizeEffort(llm, selection.provider, selection.model, selection.effort ?? '')
   return store.add({
     id: `th_${randomUUID()}`,
     mode: 'idea',
@@ -3069,6 +3182,7 @@ function createIdeaThread(store, selection, title) {
     workspaceName: null,
     provider: selection.provider,
     model: selection.model,
+    effort,
     routingSessionId: newRoutingSessionId(),
     summary: '',
     messages: [],
@@ -3116,6 +3230,7 @@ function toSummary(thread) {
     workspaceName: thread.workspaceName,
     provider: thread.provider,
     model: thread.model,
+    effort: thread.effort ?? '',
     messageCount: thread.messages.length,
     createdAt: thread.createdAt,
     updatedAt: thread.updatedAt,

@@ -234,7 +234,7 @@ await test('an explicit close turns it back off and persists', async () => {
 
 await test('the thread store keeps threads and workspace state side by side', async () => {
   const stored = JSON.parse(await readFile(join(dshHome, 'orchestrator', 'threads.v1.json'), 'utf8'))
-  assert(stored.version === 1, 'the store generation changed unexpectedly')
+  assert(stored.version === 2, 'the store generation changed unexpectedly')
   assert(typeof stored.threads === 'object', 'threads are missing from the store')
   assert(typeof stored.workspaceOpenState === 'object', 'workspaceOpenState is missing from the store')
 })
@@ -1318,6 +1318,147 @@ try {
   process.env.DSH_HOME = previousOnboardHome
 }
 
+const effortRequests = []
+const effortLlm = {
+  listProviders: () => [{ id: 'demo', name: 'Demo' }],
+  listModels: async () => [{ id: 'demo-1', name: 'Demo One' }, { id: 'demo-2', name: 'Demo Two' }],
+  resolveModelInfo: async (provider, model) => model === 'demo-2'
+    ? { provider, id: model, name: 'Demo Two' }
+    : {
+      provider,
+      id: model,
+      name: 'Demo One',
+      reasoning: {
+        efforts: [
+          { id: 'low', name: 'Low' },
+          { id: 'high', name: 'High' },
+          { id: 'max', name: 'Max' },
+        ],
+        defaultEffort: 'high',
+      },
+    },
+  stream: async function* (options) {
+    effortRequests.push(options)
+    yield { type: 'text-delta', index: 0, text: 'Effort noted.' }
+    yield { type: 'finish', reason: { kind: 'stop' } }
+  },
+}
+const effortServices = {
+  ...services,
+  agentDefaultModel: { currentSelection: () => ({ provider: 'demo', model: 'demo-1', reasoningEffort: 'off' }) },
+}
+const effortHome = join(home, 'effort-store')
+const previousEffortHome = process.env.DSH_HOME
+process.env.DSH_HOME = effortHome
+let effortHost
+try {
+  effortHost = await mountHost(effortServices, { cacheBust: '?effort=1', llm: effortLlm })
+} finally {
+  process.env.DSH_HOME = previousEffortHome
+}
+
+await test('the model catalog reports effort support and maps the Host default', async () => {
+  liveSession('session-a1', 40)
+  const { json } = await effortHost.post({ op: 'bootstrap', sessionId: 'session-a1' })
+  assert(json.ok === true, `bootstrap failed: ${json.error}`)
+  assert(json.workspaceThread.effort === 'low', `off should map to low, saw ${json.workspaceThread.effort}`)
+  const demo = json.models.find(group => group.id === 'demo')
+  const one = demo?.models?.find(model => model.id === 'demo-1')
+  const two = demo?.models?.find(model => model.id === 'demo-2')
+  assert(one?.reasoning?.efforts?.map(entry => entry.id).join(',') === 'low,high,max',
+    `unexpected efforts: ${JSON.stringify(one?.reasoning)}`)
+  assert(two?.reasoning === undefined, 'an unsupported model advertised efforts')
+})
+
+await test('thread effort persists and changes the next request without resetting history', async () => {
+  const boot = await effortHost.post({ op: 'bootstrap', sessionId: 'session-a1' })
+  const threadId = boot.json.workspaceThread.id
+  effortRequests.length = 0
+  const first = await effortHost.post({ op: 'send', threadId, text: 'first turn', sessionId: 'session-a1' })
+  const firstDone = first.frames.find(frame => frame.type === 'done')
+  assert(firstDone !== undefined, 'the first effort turn failed')
+  assert(effortRequests.at(-1)?.reasoningEffort === 'low',
+    `the default effort did not reach the request: ${effortRequests.at(-1)?.reasoningEffort}`)
+  const messageCount = firstDone.thread.messages.length
+
+  const set = await effortHost.post({ op: 'setEffort', threadId, effort: 'max' })
+  assert(set.json.ok === true, `setEffort failed: ${set.json.error}`)
+  assert(set.json.thread.effort === 'max', `stored effort is ${set.json.thread.effort}`)
+  assert(set.json.thread.messages.length === messageCount, 'changing effort altered the transcript')
+
+  effortRequests.length = 0
+  const second = await effortHost.post({ op: 'send', threadId, text: 'second turn', sessionId: 'session-a1' })
+  const secondDone = second.frames.find(frame => frame.type === 'done')
+  assert(secondDone !== undefined, 'the second effort turn failed')
+  assert(effortRequests.at(-1)?.reasoningEffort === 'max', 'the selected effort did not reach the next request')
+  assert(effortRequests.at(-1).messages.length > 1, 'changing effort reset the session history')
+  assert(secondDone.thread.messages.some(message => message.role === 'user' && message.text === 'first turn'),
+    'the earlier turn was lost')
+
+  const invalid = await effortHost.post({ op: 'setEffort', threadId, effort: 'medium' })
+  assert(invalid.status === 400, `an unsupported effort was accepted: HTTP ${invalid.status}`)
+
+  const omit = await effortHost.post({ op: 'setEffort', threadId, effort: '' })
+  assert(omit.json.ok === true && omit.json.thread.effort === '', 'the omit sentinel did not persist')
+  effortRequests.length = 0
+  await effortHost.post({ op: 'send', threadId, text: 'third turn', sessionId: 'session-a1' })
+  assert('reasoningEffort' in effortRequests.at(-1) === false, 'the omit sentinel still sent the field')
+
+  await effortHost.post({ op: 'setEffort', threadId, effort: 'max' })
+  const switched = await effortHost.post({ op: 'setModel', threadId, provider: 'demo', model: 'demo-2' })
+  assert(switched.json.thread.effort === '', 'a model without effort kept the old selection')
+})
+
+await test('a version 1 store migrates effort without losing threads', async () => {
+  const migrationHome = join(home, 'effort-migration')
+  const orchestratorDir = join(migrationHome, 'orchestrator')
+  await mkdir(orchestratorDir, { recursive: true })
+  const legacy = {
+    id: 'th-legacy',
+    mode: 'workspace',
+    title: 'Legacy',
+    workspacePath: realpathSync(projectA),
+    workspaceName: 'alpha',
+    provider: 'demo',
+    model: 'demo-1',
+    routingSessionId: 'session-legacy',
+    summary: '',
+    messages: [
+      { id: 'u1', role: 'user', text: 'old question', at: 1 },
+      { id: 'a1', role: 'assistant', text: 'old answer', at: 2 },
+    ],
+    createdAt: 1,
+    updatedAt: 2,
+  }
+  await writeFile(join(orchestratorDir, 'threads.v1.json'), JSON.stringify({
+    version: 1,
+    threads: { 'th-legacy': legacy },
+    settings: {},
+    workspaceOpenState: {},
+  }))
+  const previous = process.env.DSH_HOME
+  process.env.DSH_HOME = migrationHome
+  let migrationHost
+  try {
+    migrationHost = await mountHost(effortServices, { cacheBust: '?effort-migration=1', llm: effortLlm })
+  } finally {
+    process.env.DSH_HOME = previous
+  }
+  liveSession('session-a1', 40)
+  const boot = await migrationHost.post({ op: 'bootstrap', sessionId: 'session-a1' })
+  const thread = boot.json.workspaceThread
+  assert(thread.id === 'th-legacy', `migration opened ${thread.id}`)
+  assert(thread.messages.length === 2 && thread.messages[0].text === 'old question', 'migration lost messages')
+  assert(thread.effort === '', `a legacy thread should use omit, saw ${thread.effort}`)
+  const set = await migrationHost.post({ op: 'setEffort', threadId: 'th-legacy', effort: 'high' })
+  assert(set.json.ok === true, `setEffort after migration failed: ${set.json.error}`)
+  const stored = JSON.parse(await readFile(join(orchestratorDir, 'threads.v1.json'), 'utf8'))
+  assert(stored.version === 2, `the migrated store is version ${stored.version}`)
+  assert(stored.threads['th-legacy'].effort === 'high', 'the migrated effort was not written')
+  assert(stored.threads['th-legacy'].messages.length === 2
+    && stored.threads['th-legacy'].messages[0].text === 'old question', 'the round trip lost messages')
+})
+
 await rm(home, { recursive: true, force: true })
 
 /* ------------------------------------------------------------ client tests -- */
@@ -1461,6 +1602,9 @@ async function mountClient(options = {}) {
 
   const sentMessages = []
   const promptSends = []
+  const modelFixture = Array.isArray(options.models)
+    ? options.models
+    : [{ id: 'demo', name: 'Demo', models: [{ id: 'demo-1', name: 'Demo One' }] }]
   const state = {
     holdFactory: null,
     beforeFactory: null,
@@ -1474,6 +1618,7 @@ async function mountClient(options = {}) {
       workspaceName: 'Demo project',
       provider: 'demo',
       model: 'demo-1',
+      effort: options.effort ?? '',
       summary: '',
       messages: Array.isArray(options.messages)
         ? options.messages
@@ -1491,7 +1636,7 @@ async function mountClient(options = {}) {
         workspace: { key: '/Users/demo/project', path: '/Users/demo/project', name: 'Demo project' },
         workspaceThread: { ...state.thread, messages: undefined },
         ideaThreads: [],
-        models: [{ id: 'demo', name: 'Demo', models: [{ id: 'demo-1', name: 'Demo One' }] }],
+        models: modelFixture,
         defaults: { provider: 'demo', model: 'demo-1' },
         limits: { maxTokens: 800, historyLimit: 20 },
         paths: { projectsRoot: '/Users/demo/Documents' },
@@ -1504,7 +1649,14 @@ async function mountClient(options = {}) {
     if (body.op === 'getThread') return json({ ok: true, thread: state.thread })
     if (body.op === 'workspaceState') return json({ ok: true, workspaceId: '/Users/demo/project', open: true })
     if (body.op === 'workspaceOpen') return json({ ok: true, workspaceId: '/Users/demo/project', open: body.open === true })
-    if (body.op === 'setModel') return json({ ok: true, thread: state.thread })
+    if (body.op === 'setModel') {
+      state.thread = { ...state.thread, provider: body.provider, model: body.model }
+      return json({ ok: true, thread: state.thread })
+    }
+    if (body.op === 'setEffort') {
+      state.thread = { ...state.thread, effort: body.effort }
+      return json({ ok: true, thread: state.thread })
+    }
     if (body.op === 'send' && state.failNextSend) {
       state.failNextSend = false
       return json({ ok: false, error: 'the send failed' }, 500)
@@ -2233,6 +2385,82 @@ await test('the jump to latest control follows the transcript scroll position', 
   assert(node.scrollTop === 900, `the jump control did not reach the bottom: ${node.scrollTop}`)
   assert(findAllIn(jumpClient.tree(), node => node.props?.['aria-label'] === 'action.jumpToLatest').length === 0,
     'the jump control outlived the jump')
+})
+
+await test('the model popover offers per-thread reasoning effort and hides it for unsupported models', async () => {
+  const effortClient = await mountClient({
+    effort: 'high',
+    models: [{
+      id: 'demo',
+      name: 'Demo',
+      models: [
+        {
+          id: 'demo-1',
+          name: 'Demo One',
+          reasoning: {
+            efforts: [
+              { id: 'low', name: 'Low' },
+              { id: 'high', name: 'High' },
+            ],
+            defaultEffort: 'high',
+          },
+        },
+        { id: 'demo-2', name: 'Demo Two' },
+      ],
+    }],
+  })
+  await effortClient.settle()
+  const messageCount = findAllIn(effortClient.tree(), node => node.props?.className === 'orch-msg').length
+  const openMenu = async () => {
+    const trigger = findAllIn(effortClient.tree(), node => node.props?.className === 'orch-model-trigger')[0]
+    assert(trigger !== undefined, 'the model trigger is missing')
+    trigger.props.onClick()
+    await effortClient.settle()
+  }
+
+  await openMenu()
+  const group = findAllIn(effortClient.tree(), node => node.props?.className === 'orch-effort')[0]
+  assert(group !== undefined, 'the effort section is missing')
+  assert(group.props['aria-label'] === 'effort.label', 'the effort group has no label')
+  const options = findAllIn(group, node => node.props?.className === 'orch-effort-option')
+  assert(options.length === 3, `expected default, low, and high options, saw ${options.length}`)
+  const labels = options.map(textIn)
+  assert(labels.includes('effort.default') && labels.includes('effort.low') && labels.includes('effort.high'),
+    `unexpected effort labels: ${labels.join(',')}`)
+  const high = options.find(option => textIn(option) === 'effort.high')
+  assert(high?.props?.['data-active'] === 'true', 'the current effort is not marked')
+  assert(high?.props?.['aria-pressed'] === true, 'the current effort is not pressed')
+  assert(high?.props?.['data-tip'] === 'effort.high', 'the effort option has no drawn tooltip text')
+  assert(high?.props?.title === undefined, 'the effort option carries a native title')
+
+  options.find(option => textIn(option) === 'effort.low').props.onClick()
+  await effortClient.settle()
+  let call = effortClient.calls.filter(entry => entry.op === 'setEffort').at(-1)
+  assert(call?.effort === 'low' && call?.threadId === 'th-1', `unexpected setEffort call: ${JSON.stringify(call)}`)
+  const low = findAllIn(effortClient.tree(), node => node.props?.className === 'orch-effort-option')
+    .find(option => textIn(option) === 'effort.low')
+  assert(low?.props?.['data-active'] === 'true', 'the selected effort is not marked')
+  assert(findAllIn(effortClient.tree(), node => node.props?.className === 'orch-msg').length === messageCount,
+    'changing effort changed the transcript')
+
+  findAllIn(effortClient.tree(), node => node.props?.className === 'orch-effort-option')
+    .find(option => textIn(option) === 'effort.default').props.onClick()
+  await effortClient.settle()
+  call = effortClient.calls.filter(entry => entry.op === 'setEffort').at(-1)
+  assert(call?.effort === '', 'the default effort did not select the omit sentinel')
+
+  const unsupported = findAllIn(effortClient.tree(), node => node.props?.className === 'orch-model-row'
+    && String(textIn(node)).includes('Demo Two'))[0]
+  assert(unsupported !== undefined, 'the unsupported model row is missing')
+  unsupported.props.onClick()
+  await new Promise(resolve => setTimeout(resolve, 20))
+  effortClient.render()
+  await effortClient.settle()
+  await openMenu()
+  assert(findAllIn(effortClient.tree(), node => node.props?.className === 'orch-effort').length === 0,
+    'the effort section stayed visible for an unsupported model')
+  assert(findAllIn(effortClient.tree(), node => node.props?.className === 'orch-msg').length === messageCount,
+    'switching models reset the transcript')
 })
 
 await test('pasting files focuses the composer and highlights it until typing', async () => {

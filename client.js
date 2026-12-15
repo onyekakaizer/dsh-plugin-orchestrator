@@ -47,6 +47,16 @@ window.__ModuleLoader__.load({
     const JUMP_THRESHOLD = 48
     /** Widest a drawn tooltip can grow before it wraps. */
     const TOOLTIP_MAX_WIDTH = 240
+    /** Locale keys for adapter-owned effort ids, with a fallback to the adapter name. */
+    const EFFORT_LABEL_KEYS = {
+      off: 'effort.off',
+      minimal: 'effort.minimal',
+      low: 'effort.low',
+      medium: 'effort.medium',
+      high: 'effort.high',
+      xhigh: 'effort.xhigh',
+      max: 'effort.max',
+    }
 
     /* ------------------------------------------------------------ copy -- */
 
@@ -57,6 +67,15 @@ window.__ModuleLoader__.load({
       'mode.idea': 'Idea',
       'header.model': 'Select model',
       'header.pickModel': 'Pick a model to start',
+      'effort.label': 'Reasoning effort',
+      'effort.default': 'Default',
+      'effort.off': 'Off',
+      'effort.minimal': 'Minimal',
+      'effort.low': 'Low',
+      'effort.medium': 'Medium',
+      'effort.high': 'High',
+      'effort.xhigh': 'Extra high',
+      'effort.max': 'Max',
       'header.noModels': 'No models configured',
       'header.workspaceBadge': 'Workspace',
       'header.noWorkspace': 'No workspace',
@@ -173,6 +192,15 @@ window.__ModuleLoader__.load({
       'mode.idea': '想法',
       'header.model': '选择模型',
       'header.pickModel': '先选择一个模型',
+      'effort.label': '推理强度',
+      'effort.default': '默认',
+      'effort.off': '关闭',
+      'effort.minimal': '最少',
+      'effort.low': '低',
+      'effort.medium': '中',
+      'effort.high': '高',
+      'effort.xhigh': '极高',
+      'effort.max': '最高',
       'header.noModels': '未配置模型',
       'header.workspaceBadge': '工作区',
       'header.noWorkspace': '无工作区',
@@ -313,6 +341,13 @@ window.__ModuleLoader__.load({
 .orch-model-group { padding:4px 8px 2px; font-size:10px; font-weight:600; letter-spacing:.06em; text-transform:uppercase; color:var(--dsw-alias-label-tertiary); }
 .orch-model-row { display:flex; align-items:center; gap:6px; width:100%; min-width:0; text-align:left; padding:5px 8px; border-radius:8px; border:1px solid transparent; background:transparent; color:var(--dsw-alias-label-primary); font:inherit; font-size:12px; line-height:1.3; cursor:pointer; }
 .orch-model-row:hover { background:var(--dsw-alias-interactive-bg-hover); }
+.orch-effort { display:flex; flex-direction:column; gap:4px; margin-top:2px; padding:4px 0 0; border-top:1px solid var(--dsw-alias-border-l1); }
+.orch-effort-options { display:flex; flex-wrap:wrap; gap:4px; padding:0 8px 4px; }
+.orch-effort-option { appearance:none; font:inherit; font-size:11px; line-height:1; padding:4px 8px; border-radius:999px; border:1px solid var(--dsw-alias-border-l1); background:transparent; color:var(--dsw-alias-label-secondary); cursor:pointer; }
+.orch-effort-option:hover:not(:disabled) { background:var(--dsw-alias-interactive-bg-hover); color:var(--dsw-alias-label-primary); }
+.orch-effort-option[data-active="true"] { background:var(--dsw-alias-interactive-bg-active); border-color:var(--dsw-alias-border-l2); color:var(--dsw-alias-label-primary); font-weight:600; }
+.orch-effort-option:disabled { opacity:.55; cursor:default; }
+.orch-effort-option:focus-visible { outline:2px solid var(--dsw-alias-brand-primary); outline-offset:1px; }
 .orch-model-row[data-active="true"] { background:var(--dsw-alias-interactive-bg-active); }
 .orch-model-row:focus-visible { outline:2px solid var(--dsw-alias-brand-primary); outline-offset:1px; }
 .orch-model-check { flex:0 0 auto; display:inline-flex; align-items:center; justify-content:center; width:12px; color:var(--dsw-alias-brand-primary); }
@@ -1610,6 +1645,17 @@ body[data-ds-dark-theme] .orch-code-confirm { border-bottom-color:var(--dsw-alia
         const group = models.find(entry => entry.id === thread.provider)
         return group?.models?.find(entry => entry.id === thread.model)?.name ?? thread.model
       }, [hasSelection, models, thread])
+      const effortInfo = useMemo(() => {
+        if (thread === null) return null
+        const group = models.find(entry => entry.id === thread.provider)
+        const model = group?.models?.find(entry => entry.id === thread.model)
+        const reasoning = model?.reasoning
+        const efforts = Array.isArray(reasoning?.efforts)
+          ? reasoning.efforts.filter(entry => entry !== null && typeof entry === 'object'
+            && typeof entry.id === 'string' && entry.id !== '')
+          : []
+        return efforts.length > 0 ? { ...reasoning, efforts } : null
+      }, [models, thread])
 
       /** Apply one selection from the model popover. */
       const onModelChange = useCallback(async (provider, model) => {
@@ -1619,28 +1665,55 @@ body[data-ds-dark-theme] .orch-code-confirm { border-bottom-color:var(--dsw-alia
         setBusy('model')
         try {
           const data = await call({ op: 'setModel', threadId: thread.id, provider, model })
-          setThread(previous => (previous === null ? previous : { ...previous, provider, model }))
+          const nextEffort = typeof data.thread?.effort === 'string' ? data.thread.effort : (thread.effort ?? '')
+          setThread(previous => (previous === null ? previous : { ...previous, provider, model, effort: nextEffort }))
           setBoot(previous => {
             if (previous === null) return previous
             return {
               ...previous,
               workspaceThread: previous.workspaceThread !== null && previous.workspaceThread.id === thread.id
-                ? { ...previous.workspaceThread, provider, model }
+                ? { ...previous.workspaceThread, provider, model, effort: nextEffort }
                 : previous.workspaceThread,
+              ideaThreads: previous.ideaThreads.map(entry => entry.id === thread.id
+                ? { ...entry, provider, model, effort: nextEffort }
+                : entry),
             }
           })
-          if (data.thread?.mode === 'idea') {
-            setBoot(previous => previous === null ? previous : {
-              ...previous,
-              ideaThreads: previous.ideaThreads.map(entry => entry.id === thread.id ? { ...entry, provider, model } : entry),
-            })
-          }
         } catch (cause) {
           setError(cause instanceof Error ? cause.message : String(cause))
         } finally {
           setBusy('')
         }
       }, [thread])
+
+      /** Persist the selected reasoning effort for this thread. */
+      const onEffortChange = useCallback(async (effort) => {
+        if (thread === null || busy === 'model') return
+        if ((thread.effort ?? '') === effort) return
+        setBusy('model')
+        setError('')
+        try {
+          const data = await call({ op: 'setEffort', threadId: thread.id, effort })
+          const nextEffort = typeof data.thread?.effort === 'string' ? data.thread.effort : effort
+          setThread(previous => (previous === null ? previous : { ...previous, effort: nextEffort }))
+          setBoot(previous => {
+            if (previous === null) return previous
+            return {
+              ...previous,
+              workspaceThread: previous.workspaceThread !== null && previous.workspaceThread.id === thread.id
+                ? { ...previous.workspaceThread, effort: nextEffort }
+                : previous.workspaceThread,
+              ideaThreads: previous.ideaThreads.map(entry => entry.id === thread.id
+                ? { ...entry, effort: nextEffort }
+                : entry),
+            }
+          })
+        } catch (cause) {
+          setError(cause instanceof Error ? cause.message : String(cause))
+        } finally {
+          setBusy('')
+        }
+      }, [busy, thread])
 
       /**
        * Stream one turn and fold its frames into the visible thread.
@@ -2257,6 +2330,43 @@ body[data-ds-dark-theme] .orch-code-confirm { border-bottom-color:var(--dsw-alia
           onClick: () => setPresentation({ mode: 'idea' }),
         }, translate('mode.idea')))
 
+      const currentEffort = thread?.effort ?? ''
+      const effortSection = effortInfo === null
+        ? null
+        : h('div', { className: 'orch-effort', role: 'group', 'aria-label': translate('effort.label') },
+          h('div', { className: 'orch-model-group' }, translate('effort.label')),
+          h('div', { className: 'orch-effort-options' },
+            h('button', {
+              type: 'button',
+              className: 'orch-effort-option',
+              'data-active': currentEffort === '' ? 'true' : 'false',
+              'aria-pressed': currentEffort === '',
+              'data-tip': translate('effort.default'),
+              disabled: busy === 'model',
+              onClick: () => { void onEffortChange('') },
+            }, translate('effort.default')),
+            effortInfo.efforts.map(option => {
+              const id = option.id
+              const key = EFFORT_LABEL_KEYS[id]
+              const label = key === undefined
+                ? (typeof option.name === 'string' && option.name !== '' ? option.name : id)
+                : translate(key)
+              const active = currentEffort === id
+              const tip = typeof option.description === 'string' && option.description !== ''
+                ? option.description
+                : label
+              return h('button', {
+                key: id,
+                type: 'button',
+                className: 'orch-effort-option',
+                'data-active': active ? 'true' : 'false',
+                'aria-pressed': active,
+                'data-tip': tip,
+                disabled: busy === 'model',
+                onClick: () => { void onEffortChange(id) },
+              }, label)
+            })))
+
       /**
        * Model picker: a compact trigger with an upward popover, matching the
        * Promote and overflow menus instead of a native select.
@@ -2295,7 +2405,8 @@ body[data-ds-dark-theme] .orch-code-confirm { border-bottom-color:var(--dsw-alia
                 },
                 h('span', { className: 'orch-model-check' },
                   group.id === thread?.provider && entry.id === thread?.model ? h(MiniIcon, { name: 'check' }) : null),
-                h('span', { className: 'orch-model-name' }, entry.name ?? entry.id))))))
+                h('span', { className: 'orch-model-name' }, entry.name ?? entry.id))))),
+            effortSection)
           : null)
 
       const railRow = (entry) => h('div', {
